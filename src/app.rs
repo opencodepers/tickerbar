@@ -1,0 +1,504 @@
+//! Application state: config, quotes, fetches, window geometry.
+
+use crate::config::{Config, WidthMode};
+use crate::model::Quote;
+use crate::theme::{self, Palette};
+use crate::worker::Fetcher;
+use crate::yahoo::Hit;
+use eframe::egui::{self, Context, Vec2};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// Height of the bar strip, in points.
+pub const BAR_H: f32 = 30.0;
+pub const PANEL_W: f32 = 420.0;
+pub const PANEL_X: f32 = 8.0;
+pub const PANEL_GAP: f32 = 6.0;
+pub const TOOLTIP_BASE_H: f32 = 180.0;
+
+pub struct Pulse {
+    pub start: f64,
+}
+
+pub struct Entry {
+    pub symbol: String,
+    pub name: String,
+    pub quote: Option<Quote>,
+    pub error: Option<String>,
+    pub last_ok: Option<Instant>,
+    pub last_ok_unix: Option<i64>,
+}
+
+pub struct App {
+    pub cfg: Config,
+    pub entries: Vec<Entry>,
+    pub palette: Palette,
+    pub now: f64,
+    pub now_unix: i64,
+    pub panel_open: bool,
+    pub panel_opened_at: f64,
+    pub hover: Option<usize>,
+    pub confirm_remove: Option<(usize, f64)>,
+    pub add_text: String,
+    pub focus_add: bool,
+    pub search_hits: Vec<Hit>,
+    pub search_err: Option<String>,
+    pub search_for: String,
+    pub search_seq: u64,
+    pub search_applied: u64,
+    pub search_due: Option<f64>,
+    pub pulse: HashMap<String, Pulse>,
+    pub spin_start: Option<f64>,
+    pub last_attempt: Option<f64>,
+    pub last_ok_at: Option<f64>,
+    pub last_ok_unix: Option<i64>,
+    pub status: Option<String>,
+    pub fetching: bool,
+    pub need_fetch: bool,
+    pub bar_width: f32,
+    /// Screen rects of the stock blocks, filled while the bar is drawn.
+    pub block_rects: Vec<egui::Rect>,
+    pub requested_size: Vec2,
+    pub headless: bool,
+    pub render_panel: bool,
+    pub force_hover: Option<usize>,
+    pub persist: bool,
+    fetch_seq: u64,
+    fetch_pending: u64,
+    fetcher: Fetcher,
+    save_position: bool,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let mut app = Self::with_config(Config::load());
+        app.persist = true;
+        app
+    }
+
+    pub fn with_config(cfg: Config) -> Self {
+        let entries = cfg
+            .stocks
+            .iter()
+            .map(|s| Entry {
+                symbol: s.symbol.clone(),
+                name: s.name.clone(),
+                quote: None,
+                error: None,
+                last_ok: None,
+                last_ok_unix: None,
+            })
+            .collect();
+        let palette = Palette::of(cfg.theme);
+        Self {
+            cfg,
+            entries,
+            palette,
+            now: 0.0,
+            now_unix: 0,
+            panel_open: false,
+            panel_opened_at: 0.0,
+            hover: None,
+            confirm_remove: None,
+            add_text: String::new(),
+            focus_add: false,
+            search_hits: Vec::new(),
+            search_err: None,
+            search_for: String::new(),
+            search_seq: 0,
+            search_applied: 0,
+            search_due: None,
+            pulse: HashMap::new(),
+            spin_start: None,
+            last_attempt: None,
+            last_ok_at: None,
+            last_ok_unix: None,
+            status: None,
+            fetching: false,
+            need_fetch: true,
+            bar_width: 640.0,
+            block_rects: Vec::new(),
+            requested_size: Vec2::new(0.0, BAR_H),
+            headless: false,
+            render_panel: false,
+            force_hover: None,
+            persist: false,
+            fetch_seq: 0,
+            fetch_pending: 0,
+            fetcher: Fetcher::spawn(),
+            save_position: false,
+        }
+    }
+
+    pub fn symbols(&self) -> Vec<String> {
+        self.entries.iter().map(|e| e.symbol.clone()).collect()
+    }
+
+    pub fn save(&self) {
+        if self.persist {
+            self.cfg.save();
+        }
+    }
+
+    /// 2 s while a market is open, 30 s when every symbol is closed.
+    pub fn effective_poll(&self) -> f64 {
+        let any_live = self.entries.iter().any(|e| match &e.quote {
+            Some(q) => q.market_state.is_live(),
+            None => true,
+        });
+        if any_live {
+            (self.cfg.poll_secs as f64).max(1.0)
+        } else {
+            30.0
+        }
+    }
+
+    /// Older than three polls, or never fetched.
+    pub fn is_stale(&self, entry: &Entry) -> bool {
+        match entry.last_ok {
+            Some(at) => at.elapsed().as_secs_f64() > 3.0 * self.effective_poll(),
+            None => true,
+        }
+    }
+
+    pub fn toggle_panel(&mut self, now: f64) {
+        self.panel_open = !self.panel_open;
+        if self.panel_open {
+            self.panel_opened_at = now;
+            self.focus_add = true;
+        } else {
+            self.confirm_remove = None;
+        }
+    }
+
+    pub fn close_panel(&mut self) {
+        self.panel_open = false;
+        self.confirm_remove = None;
+        self.search_due = None;
+    }
+
+    pub fn apply_theme(&mut self) {
+        self.palette = Palette::of(self.cfg.theme);
+    }
+
+    pub fn trigger_fetch(&mut self, now: f64) {
+        if self.fetching {
+            return;
+        }
+        self.fetch_seq += 1;
+        let seq = self.fetch_seq;
+        self.fetcher.request(seq, self.symbols());
+        self.fetch_pending = seq;
+        self.fetching = true;
+        self.need_fetch = false;
+        self.last_attempt = Some(now);
+    }
+
+    /// Take fetch and search results from the worker threads.
+    pub fn ingest(&mut self, now: f64, now_unix: i64) {
+        while let Ok(msg) = self.fetcher.results.try_recv() {
+            if msg.seq == self.fetch_pending {
+                let at = Instant::now();
+                self.apply_results(msg.results, now, at);
+            }
+        }
+        while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
+            if msg.seq >= self.search_applied {
+                self.search_applied = msg.seq;
+                self.search_for = msg.query;
+                match msg.result {
+                    Ok(hits) => {
+                        self.search_hits = hits;
+                        self.search_err = None;
+                    }
+                    Err(err) => {
+                        self.search_hits.clear();
+                        self.search_err = Some(err);
+                    }
+                }
+                let _ = now_unix;
+            }
+        }
+    }
+
+    /// Merge a fetch result. A failure keeps the last good price, marks it stale,
+    /// and never writes a zero.
+    pub fn apply_results(&mut self, results: Vec<(String, Result<Quote, String>)>, now: f64, at: Instant) {
+        self.fetching = false;
+        self.last_attempt = Some(now);
+        let mut first_error = None;
+        let mut any_ok = false;
+        for (symbol, result) in results {
+            let Some(entry) = self.entries.iter_mut().find(|e| e.symbol == symbol) else {
+                continue;
+            };
+            match result {
+                Ok(quote) => {
+                    any_ok = true;
+                    let changed = match &entry.quote {
+                        Some(old) => (old.price - quote.price).abs() > 1e-9,
+                        None => false,
+                    };
+                    if changed {
+                        self.pulse.insert(symbol.clone(), Pulse { start: now });
+                    }
+                    if entry.name.is_empty() {
+                        entry.name = quote.name.clone();
+                    }
+                    entry.last_ok_unix = Some(quote.quote_time);
+                    entry.quote = Some(quote);
+                    entry.error = None;
+                    entry.last_ok = Some(at);
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err.clone());
+                    }
+                    // Keep whatever price we last saw; it will render as stale.
+                    entry.error = Some(err);
+                }
+            }
+        }
+        if any_ok {
+            self.last_ok_at = Some(now);
+            self.last_ok_unix = Some(chrono::Local::now().timestamp());
+        }
+        self.status = first_error;
+        if self.status.is_none() {
+            self.spin_start = Some(now);
+        }
+    }
+
+    pub fn schedule_search(&mut self, now: f64) {
+        let text = self.add_text.trim().to_string();
+        if text.is_empty() {
+            self.search_hits.clear();
+            self.search_err = None;
+            self.search_due = None;
+            return;
+        }
+        if text != self.search_for {
+            self.search_due = Some(now + 0.25);
+        }
+    }
+
+    pub fn run_due_search(&mut self, now: f64) {
+        if let Some(due) = self.search_due
+            && now >= due
+        {
+            self.search_due = None;
+            self.search_seq += 1;
+            let seq = self.search_seq;
+            let text = self.add_text.trim().to_string();
+            self.search_for = text.clone();
+            self.fetcher.search(seq, text);
+        }
+    }
+
+    pub fn add_hit(&mut self, hit: &Hit) {
+        let symbol = hit.symbol.to_uppercase();
+        if self.entries.iter().any(|e| e.symbol == symbol) {
+            self.add_text.clear();
+            self.search_hits.clear();
+            return;
+        }
+        self.entries.push(Entry {
+            symbol: symbol.clone(),
+            name: hit.name.clone(),
+            quote: None,
+            error: None,
+            last_ok: None,
+            last_ok_unix: None,
+        });
+        self.cfg
+            .stocks
+            .push(crate::config::StockCfg::new(symbol, hit.name.clone()));
+        self.add_text.clear();
+        self.search_hits.clear();
+        self.search_err = None;
+        self.search_for.clear();
+        self.focus_add = true;
+        self.need_fetch = true;
+        self.save();
+    }
+
+    pub fn remove(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.entries.remove(index);
+            if index < self.cfg.stocks.len() {
+                self.cfg.stocks.remove(index);
+            }
+            self.confirm_remove = None;
+            self.save();
+        }
+    }
+
+    pub fn move_stock(&mut self, index: usize, up: bool) {
+        let target = if up {
+            index.checked_sub(1)
+        } else if index + 1 < self.entries.len() {
+            Some(index + 1)
+        } else {
+            None
+        };
+        let Some(target) = target else {
+            return;
+        };
+        self.entries.swap(index, target);
+        if index < self.cfg.stocks.len() && target < self.cfg.stocks.len() {
+            self.cfg.stocks.swap(index, target);
+        }
+        self.save();
+    }
+
+    pub fn set_poll(&mut self, secs: u64) {
+        self.cfg.poll_secs = secs;
+        self.last_attempt = None;
+        self.save();
+    }
+
+    pub fn set_theme(&mut self, dark: bool) {
+        self.cfg.theme = if dark {
+            crate::config::Theme::Dark
+        } else {
+            crate::config::Theme::Light
+        };
+        self.apply_theme();
+        self.save();
+    }
+
+    pub fn toggle_after_hours(&mut self) {
+        self.cfg.show_after_hours = !self.cfg.show_after_hours;
+        self.save();
+    }
+
+    /// Tooltip height: the fixed rows, plus one line when after-hours data exists.
+    pub fn tooltip_height(&self) -> f32 {
+        let spare = self.force_hover.or(self.hover).unwrap_or(0);
+        let has_after = self
+            .entries
+            .get(spare)
+            .and_then(|e| e.quote.as_ref())
+            .map(|q| q.after.is_some() && self.cfg.show_after_hours)
+            .unwrap_or(false);
+        TOOLTIP_BASE_H + if has_after { 19.0 } else { 0.0 }
+    }
+
+    pub fn panel_height(&self) -> f32 {
+        let note = self.search_err.is_some()
+            || (!self.add_text.trim().is_empty()
+                && !self.search_for.is_empty()
+                && self.search_for == self.add_text.trim());
+        crate::ui::panel_height_for(self.entries.len(), self.search_hits.len(), note)
+    }
+
+    fn tick(&mut self, ctx: &Context) {
+        let now = self.now;
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.panel_open {
+            self.close_panel();
+        }
+        let poll = self.effective_poll();
+        let due = match self.last_attempt {
+            Some(at) => now - at >= poll,
+            None => true,
+        };
+        if (self.need_fetch || due) && !self.fetching {
+            self.trigger_fetch(now);
+        }
+        self.schedule_search(now);
+        self.run_due_search(now);
+        if let Some((_, at)) = self.confirm_remove
+            && now - at > 4.0
+        {
+            self.confirm_remove = None;
+        }
+        self.ingest(now, self.now_unix);
+    }
+
+    fn resize_window(&mut self, ctx: &Context) {
+        if self.headless {
+            return;
+        }
+        let monitor = ctx
+            .input(|i| i.viewport().monitor_size)
+            .unwrap_or(egui::vec2(1280.0, 800.0));
+        let fit_width = self.bar_width.max(240.0);
+        let bar_w = match self.cfg.width_mode {
+            WidthMode::Full => monitor.x.max(320.0),
+            WidthMode::Fit => fit_width,
+        };
+        let want_w = if self.panel_open {
+            bar_w.max(PANEL_X * 2.0 + PANEL_W)
+        } else {
+            bar_w
+        };
+        let want_h = if self.panel_open {
+            BAR_H + PANEL_GAP + self.panel_height()
+        } else if self.hover.is_some() {
+            BAR_H + self.tooltip_height() + 8.0
+        } else {
+            BAR_H
+        };
+        let want = Vec2::new(want_w, want_h);
+        if (want - self.requested_size).length() > 0.5 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+            self.requested_size = want;
+        }
+    }
+
+    fn track_position(&mut self, ctx: &Context) {
+        if self.headless {
+            return;
+        }
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        if let Some(rect) = outer {
+            let pos = (rect.min.x.round(), rect.min.y.round());
+            if !pos.0.is_finite() || !pos.1.is_finite() {
+                return;
+            }
+            let stored = self.cfg.position.map(|(x, y)| (x.round(), y.round()));
+            if stored != Some(pos) {
+                self.cfg.position = Some(pos);
+                self.save_position = true;
+            }
+        }
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        if self.save_position && !pointer_down {
+            self.save_position = false;
+            self.save();
+        }
+    }
+
+    /// Draw the whole bar (and panel) into `ui`. Shared by the live window and
+    /// the PNG renderer.
+    pub(crate) fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        self.bar(ui, ctx);
+        if self.panel_open || self.render_panel {
+            self.panel(ui, ctx);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.now = ctx.input(|i| i.time);
+        self.now_unix = chrono::Local::now().timestamp();
+        self.hover = None;
+        self.tick(&ctx);
+        self.draw_ui(ui, &ctx);
+        self.resize_window(&ctx);
+        self.track_position(&ctx);
+
+        let moving = self.panel_open && self.now - self.panel_opened_at < theme::DUR_2;
+        let pulsing = self.pulse.values().any(|p| self.now - p.start < theme::DUR_2);
+        let spinning = self.spin_start.map(|s| self.now - s < theme::DUR_3).unwrap_or(false);
+        let wait = if moving || pulsing || spinning { 16 } else { 200 };
+        ctx.request_repaint_after(Duration::from_millis(wait));
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+}

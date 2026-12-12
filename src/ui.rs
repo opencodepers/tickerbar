@@ -1,0 +1,940 @@
+//! Drawing for the bar, the panel and the tooltip, using Meridian tokens.
+
+use crate::app::{App, BAR_H, Entry, PANEL_GAP, PANEL_W, PANEL_X};
+use crate::config::POLL_CHOICES;
+use crate::model::{fmt_local, fmt_local_now, fmt_volume};
+use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+    ViewportCommand, pos2, vec2,
+};
+
+const PAD: f32 = 12.0;
+const PANEL_PAD: f32 = 12.0;
+const HEADER_H: f32 = 22.0;
+const ROW_H: f32 = 40.0;
+const GAP: f32 = 14.0;
+const FIELD_H: f32 = 34.0;
+const HIT_H: f32 = 28.0;
+const NOTE_H: f32 = 20.0;
+const SETTINGS_H: f32 = 26.0;
+const SETTINGS_GAP: f32 = 12.0;
+const SETTING_ROW_H: f32 = 30.0;
+const FOOTER_H: f32 = 30.0;
+
+/// One source of truth for the panel's height, used by the window and the renderer.
+pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool) -> f32 {
+    PANEL_PAD
+        + HEADER_H
+        + stocks as f32 * ROW_H
+        + GAP
+        + FIELD_H
+        + if hits > 0 {
+            6.0 + hits as f32 * HIT_H
+        } else if note {
+            NOTE_H
+        } else {
+            0.0
+        }
+        + SETTINGS_GAP
+        + SETTINGS_H
+        + 5.0 * SETTING_ROW_H
+        + FOOTER_H
+        + PANEL_PAD
+}
+
+fn corner(r: f32) -> CornerRadius {
+    CornerRadius::same(r as u8)
+}
+
+fn stroke(width: f32, color: Color32) -> Stroke {
+    Stroke::new(width, color)
+}
+
+impl App {
+    fn quote_color(&self, entry: &Entry) -> Color32 {
+        let p = self.palette;
+        match (&entry.quote, self.is_stale(entry)) {
+            (None, _) => p.danger,
+            (Some(_), true) => p.muted,
+            (Some(q), false) => {
+                if q.change() > 0.0 {
+                    p.success
+                } else if q.change() < 0.0 {
+                    p.danger
+                } else {
+                    p.muted
+                }
+            }
+        }
+    }
+
+    /// Blend the value colour back to normal after a change (180 ms pulse).
+    fn pulsed(&self, symbol: &str, base: Color32) -> Color32 {
+        let Some(pulse) = self.pulse.get(symbol) else {
+            return base;
+        };
+        let age = self.now - pulse.start;
+        if age >= theme::DUR_2 {
+            return base;
+        }
+        let t = theme::ease_out((age / theme::DUR_2) as f32);
+        let flash = theme::mix(base, self.palette.text, 0.85);
+        theme::mix(flash, base, t)
+    }
+
+    fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+        ui.painter()
+            .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+            .size()
+            .x
+    }
+
+    fn paint_divider(painter: &egui::Painter, x: f32, center_y: f32, color: Color32) {
+        painter.rect_filled(
+            Rect::from_min_size(pos2(x, center_y - 7.0), vec2(1.0, 14.0)),
+            0.0,
+            color,
+        );
+    }
+
+    // ---------------------------------------------------------------- bar ----
+
+    pub(crate) fn bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let p = self.palette;
+        let full = ui.max_rect();
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+        let painter = ui.painter().with_clip_rect(bar);
+        painter.rect_filled(bar, 0.0, p.bg);
+        painter.rect_filled(
+            Rect::from_min_size(pos2(bar.left(), bar.bottom() - 1.0), vec2(bar.width(), 1.0)),
+            0.0,
+            p.line,
+        );
+        let background = ui.interact(bar, ui.scope_id().with("bar-background"), Sense::click_and_drag());
+        if background.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        let mut child_click = false;
+        let cy = bar.center().y;
+        // Drag handle + menu glyph.
+        let handle = Rect::from_min_size(pos2(bar.left() + 9.0, bar.top()), vec2(14.0, BAR_H));
+        let drag = ui.interact(handle, ui.scope_id().with("bar-drag"), Sense::drag());
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if drag.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        paint_drag_handle(&painter, handle.center(), p.faint);
+        let menu_rect = Rect::from_min_size(pos2(handle.right() + 4.0, bar.top()), vec2(18.0, BAR_H));
+        let menu = ui.interact(menu_rect, ui.scope_id().with("bar-menu"), Sense::click());
+        if menu.hovered() {
+            painter.rect_filled(
+                Rect::from_center_size(menu_rect.center(), vec2(20.0, 20.0)),
+                R_SM,
+                p.surface_2,
+            );
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        paint_menu(&painter, menu_rect.center(), p.muted);
+        if menu.clicked() {
+            child_click = true;
+            self.toggle_panel(self.now);
+        }
+        let mut x = menu_rect.right() + 12.0;
+        self.block_rects.clear();
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            let symbol = entry.symbol.clone();
+            let color = self.quote_color(entry);
+            let has_quote = entry.quote.is_some();
+            let stale = self.is_stale(entry);
+            let (price_text, change_text, pct_text, after_text) = match &entry.quote {
+                Some(q) => (
+                    q.price_str(),
+                    q.change_str(),
+                    q.pct_str(),
+                    if self.cfg.show_after_hours { q.after_str() } else { None },
+                ),
+                None => ("fetch failed".to_string(), String::new(), String::new(), None),
+            };
+            let colour = self.pulsed(&symbol, color);
+            let sym_font = theme::f_symbol();
+            let price_font = theme::f_price();
+            let change_font = theme::f_change();
+            let after_font = theme::f_after();
+            let sym_w = Self::text_width(ui, &symbol, sym_font.clone());
+            let price_w = Self::text_width(ui, &price_text, price_font.clone());
+            let change_w = if change_text.is_empty() {
+                0.0
+            } else {
+                Self::text_width(ui, &change_text, change_font.clone())
+            };
+            let pct_w = if pct_text.is_empty() {
+                0.0
+            } else {
+                Self::text_width(ui, &pct_text, change_font.clone())
+            };
+            let after_w = after_text
+                .as_ref()
+                .map(|t| Self::text_width(ui, t, after_font.clone()) + 6.0)
+                .unwrap_or(0.0);
+            let gap = 7.0;
+            let block_w = sym_w + gap + price_w + gap + change_w + 5.0 + pct_w + after_w + 26.0;
+            let block = Rect::from_min_size(pos2(x, bar.top()), vec2(block_w, BAR_H));
+            let hover = ui.interact(block, ui.scope_id().with(("bar-stock", index)), Sense::click_and_drag());
+            if hover.drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            if hover.clicked() && self.panel_open {
+                child_click = true;
+                self.close_panel();
+            }
+            if hover.hovered() && !self.panel_open {
+                self.hover = Some(index);
+                ctx.set_cursor_icon(egui::CursorIcon::Default);
+            }
+            if hover.hovered() && self.panel_open {
+                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
+            }
+            let mut tx = x;
+            txt(&painter, tx, cy, &symbol, sym_font, p.text);
+            tx += sym_w + gap;
+            txt(
+                &painter,
+                tx,
+                cy + 0.5,
+                &price_text,
+                price_font,
+                if has_quote { colour } else { p.danger },
+            );
+            if !change_text.is_empty() {
+                tx += price_w + gap;
+                txt(&painter, tx, cy + 0.5, &change_text, change_font.clone(), colour);
+                tx += change_w + 5.0;
+                txt(&painter, tx, cy + 0.5, &pct_text, change_font, colour);
+                tx += pct_w;
+            }
+            if let Some(after) = &after_text {
+                txt(&painter, tx + 6.0, cy + 0.5, after, after_font, colour);
+            }
+            if stale && has_quote {
+                painter.circle_filled(pos2(block.right() - 10.0, cy), 2.0, p.muted);
+            }
+            self.block_rects.push(block);
+            x += block_w;
+        }
+        // Refresh, dividers and the local clock.
+        x += 4.0;
+        Self::paint_divider(&painter, x, cy, p.line_strong);
+        x += 12.0;
+        let refresh = Rect::from_min_size(pos2(x, bar.top() + 6.0), vec2(18.0, 18.0));
+        let refresh_resp = ui.interact(refresh, ui.scope_id().with("bar-refresh"), Sense::click());
+        if refresh_resp.hovered() {
+            painter.rect_filled(refresh, R_SM, p.surface_2);
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let turns = match self.spin_start {
+            Some(start) => {
+                let age = self.now - start;
+                if age < theme::DUR_3 {
+                    ctx.request_repaint();
+                    theme::ease_out((age / theme::DUR_3) as f32)
+                } else {
+                    0.0
+                }
+            }
+            None => 0.0,
+        };
+        paint_refresh(&painter, refresh.center(), 5.5, p.muted, turns * std::f32::consts::TAU);
+        if refresh_resp.clicked() {
+            child_click = true;
+            self.last_attempt = None;
+            self.need_fetch = true;
+        }
+        x = refresh.right() + 12.0;
+        Self::paint_divider(&painter, x, cy, p.line_strong);
+        x += 12.0;
+        let clock = format!("Local Time: {}", fmt_local_now());
+        let (label, value) = clock.split_at("Local Time:".len());
+        txt(&painter, x, cy, label, theme::f_clock(), p.faint);
+        let label_w = Self::text_width(ui, label, theme::f_clock());
+        txt(&painter, x + label_w, cy, value, theme::f_clock(), p.muted);
+        let clock_w = Self::text_width(ui, &clock, theme::f_clock());
+        let content_right = x + clock_w;
+        // Right cluster: theme toggle + close.
+        let close_rect = Rect::from_min_size(pos2(bar.right() - 28.0, bar.top() + 6.0), vec2(18.0, 18.0));
+        let close = ui.interact(close_rect, ui.scope_id().with("bar-close"), Sense::click());
+        if close.hovered() {
+            painter.rect_filled(close_rect, R_SM, p.surface_2);
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        paint_close(&painter, close_rect.center(), p.muted);
+        if close.clicked() {
+            child_click = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let theme_rect = Rect::from_min_size(pos2(close_rect.left() - 26.0, bar.top() + 6.0), vec2(18.0, 18.0));
+        let theme_resp = ui.interact(theme_rect, ui.scope_id().with("bar-theme"), Sense::click());
+        if theme_resp.hovered() {
+            painter.rect_filled(theme_rect, R_SM, p.surface_2);
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        paint_theme(&painter, theme_rect.center(), 6.0, p.text, p.bg);
+        if theme_resp.clicked() {
+            child_click = true;
+            let dark = self.cfg.theme == crate::config::Theme::Light;
+            self.set_theme(dark);
+        }
+        if background.clicked() && !child_click && self.panel_open {
+            self.close_panel();
+        }
+        // Width for fit-content mode: content plus the right cluster.
+        self.bar_width = (content_right + 12.0 + 56.0 - bar.left()).max(260.0);
+        if self.force_hover.is_some() {
+            self.hover = self.force_hover;
+        }
+        if let Some(index) = self.hover
+            && index < self.entries.len()
+            && !self.panel_open
+        {
+            self.tooltip(ui, index);
+        }
+    }
+
+    // ------------------------------------------------------------ tooltip ----
+
+    fn tooltip(&mut self, ui: &mut Ui, index: usize) {
+        let p = self.palette;
+        let entry = &self.entries[index];
+        let Some(q) = &entry.quote else {
+            return;
+        };
+        let full = ui.max_rect();
+        let width = 272.0;
+        let block_x = self
+            .block_rects
+            .get(index)
+            .map(|r| r.left())
+            .unwrap_or(full.left() + 60.0);
+        let x = block_x.min(full.right() - width - 6.0).max(full.left() + 6.0);
+        let rect = Rect::from_min_size(pos2(x, BAR_H + 4.0), vec2(width, self.tooltip_height()));
+        let painter = ui.painter().with_clip_rect(full);
+        shadow(&painter, rect, p, self.cfg.theme);
+        painter.rect_filled(rect, corner(R_MD), p.surface_2);
+        painter.rect_stroke(rect, corner(R_MD), stroke(1.0, p.line), StrokeKind::Inside);
+        let left = rect.left() + PAD;
+        let right = rect.right() - PAD;
+        let mut y = rect.top() + 12.0;
+        let name = truncate(ui, &q.name, theme::f_text(12.5), width - PAD * 2.0);
+        txt(&painter, left, y + 7.0, name, theme::f_text(12.5), p.text);
+        y += 18.0;
+        let sub = format!("{}  ·  {}", q.exchange, q.market_state.label().to_uppercase());
+        txt(&painter, left, y + 5.0, sub, theme::f_label(), p.faint);
+        y += 16.0;
+        painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(right - left, 1.0)), 0.0, p.line);
+        y += 8.0;
+        let rows: [(&str, String); 6] = [
+            (
+                "Day range",
+                match (q.day_low, q.day_high) {
+                    (Some(low), Some(high)) => format!(
+                        "{} – {}",
+                        crate::model::fmt_price(low, q.decimals),
+                        crate::model::fmt_price(high, q.decimals)
+                    ),
+                    _ => "—".to_string(),
+                },
+            ),
+            ("Previous close", crate::model::fmt_price(q.previous_close, q.decimals)),
+            (
+                "Open",
+                q.open
+                    .map(|v| crate::model::fmt_price(v, q.decimals))
+                    .unwrap_or_else(|| "—".to_string()),
+            ),
+            ("Volume", q.volume.map(fmt_volume).unwrap_or_else(|| "—".to_string())),
+            ("Market", q.market_state.label().to_string()),
+            ("Last quote", fmt_local(q.quote_time)),
+        ];
+        for (label, value) in rows {
+            txt(&painter, left, y + 7.0, label.to_uppercase(), theme::f_label(), p.faint);
+            txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
+            y += 19.0;
+        }
+        if let Some(after) = &q.after {
+            txt(
+                &painter,
+                left,
+                y + 6.0,
+                crate::model::fmt_after(after),
+                theme::f_label(),
+                if after.change > 0.0 {
+                    p.success
+                } else if after.change < 0.0 {
+                    p.danger
+                } else {
+                    p.muted
+                },
+            );
+        }
+    }
+
+    // -------------------------------------------------------------- panel ----
+
+    pub(crate) fn panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let height = self.panel_height();
+        let alpha = if self.render_panel {
+            1.0
+        } else {
+            ((self.now - self.panel_opened_at) / theme::DUR_2).clamp(0.0, 1.0) as f32
+        };
+        let eased = theme::ease_out(alpha);
+        let slide = (1.0 - eased) * 12.0;
+        let p = self.palette.faded(eased);
+        let full = ui.max_rect();
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+        let panel = Rect::from_min_size(
+            pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
+            vec2(PANEL_W, height),
+        );
+        let frame = ui.painter().with_clip_rect(full);
+        shadow(&frame, panel, p, self.cfg.theme);
+        frame.rect_filled(panel, corner(R_LG), p.surface);
+        frame.rect_stroke(panel, corner(R_LG), stroke(1.0, p.line), StrokeKind::Inside);
+        let painter = ui.painter().with_clip_rect(panel.shrink(1.5));
+        let left = panel.left() + PANEL_PAD;
+        let right = panel.right() - PANEL_PAD;
+        let mut y = panel.top() + PANEL_PAD;
+        // Header: section label and how many rows.
+        txt(&painter, left, y + 7.0, "Stocks", theme::f_label(), p.faint);
+        txt_r(
+            &painter,
+            right,
+            y + 7.0,
+            format!("{}", self.entries.len()),
+            theme::f_mono(10.5),
+            p.faint,
+        );
+        y += HEADER_H;
+        let mut remove_index = None;
+        let mut move_index = None;
+        for index in 0..self.entries.len() {
+            let row = Rect::from_min_size(pos2(left - 6.0, y), vec2(right - left + 12.0, ROW_H));
+            let hovered = ui
+                .interact(row, ui.scope_id().with(("panel-row", index)), Sense::hover())
+                .hovered();
+            if hovered {
+                painter.rect_filled(row.shrink2(vec2(0.0, 2.0)), R_MD, p.surface_2);
+            }
+            let entry = &self.entries[index];
+            let colour = self.quote_color(entry);
+            let symbol = entry.symbol.clone();
+            let stale = self.is_stale(entry);
+            let name = truncate(
+                ui,
+                if entry.name.is_empty() { &symbol } else { &entry.name },
+                theme::f_text(11.0),
+                150.0,
+            );
+            let price = entry
+                .quote
+                .as_ref()
+                .map(|q| format!("{}  {}", q.price_str(), q.pct_str()))
+                .unwrap_or_else(|| "fetch failed".to_string());
+            txt(&painter, left, y + 14.0, &symbol, theme::f_text(12.5), p.text);
+            txt(&painter, left, y + 28.0, name, theme::f_text(11.0), p.muted);
+            txt_r(&painter, right - 82.0, y + 20.0, price, theme::f_mono(11.5), colour);
+            if stale && entry.quote.is_some() {
+                painter.circle_filled(pos2(right - 78.0, y + 20.0), 2.0, p.muted);
+            }
+            let remove_rect = Rect::from_min_size(pos2(right - 22.0, y + 9.0), vec2(22.0, 22.0));
+            let down_rect = Rect::from_min_size(pos2(right - 48.0, y + 9.0), vec2(22.0, 22.0));
+            let up_rect = Rect::from_min_size(pos2(right - 74.0, y + 9.0), vec2(22.0, 22.0));
+            let confirming = matches!(self.confirm_remove, Some((i, _)) if i == index);
+            if let Some(clicked) = icon_button(ui, &painter, up_rect, p, index > 0, Icon::Up)
+                && clicked
+            {
+                move_index = Some((index, true));
+            }
+            if let Some(clicked) = icon_button(ui, &painter, down_rect, p, index + 1 < self.entries.len(), Icon::Down)
+                && clicked
+            {
+                move_index = Some((index, false));
+            }
+            if let Some(clicked) = icon_button(
+                ui,
+                &painter,
+                remove_rect,
+                p,
+                true,
+                if confirming { Icon::Check } else { Icon::Close },
+            ) && clicked
+            {
+                if confirming {
+                    remove_index = Some(index);
+                } else {
+                    self.confirm_remove = Some((index, self.now));
+                }
+            }
+            if confirming {
+                txt_r(
+                    &painter,
+                    right - 78.0,
+                    y + 20.0,
+                    "Remove?",
+                    theme::f_mono(10.0),
+                    p.danger,
+                );
+            }
+            y += ROW_H;
+        }
+        if let Some((index, up)) = move_index {
+            self.move_stock(index, up);
+        }
+        if let Some(index) = remove_index {
+            self.remove(index);
+        }
+        // Add a stock.
+        y += GAP;
+        let field = Rect::from_min_size(pos2(left, y), vec2(right - left, FIELD_H));
+        painter.rect_filled(field, corner(R_MD), p.surface_2);
+        painter.rect_stroke(field, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+        let edit_rect = field.shrink2(vec2(9.0, 0.0));
+        let response = ui.put(
+            edit_rect,
+            egui::TextEdit::singleline(&mut self.add_text)
+                .frame(egui::Frame::NONE)
+                .font(theme::f_mono(12.0))
+                .text_color(p.text)
+                .hint_text(egui::RichText::new("Add a symbol, e.g. TSLA").color(p.faint))
+                .align(egui::Align2::LEFT_CENTER)
+                .desired_width(edit_rect.width()),
+        );
+        if self.focus_add {
+            response.request_focus();
+            self.focus_add = false;
+        }
+        if response.changed() {
+            self.schedule_search(self.now);
+        }
+        if response.has_focus()
+            && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+            && let Some(hit) = self.search_hits.first().cloned()
+        {
+            self.add_hit(&hit);
+        }
+        y += FIELD_H;
+        // Live search results.
+        let hits: Vec<crate::yahoo::Hit> = self.search_hits.clone();
+        if !hits.is_empty() {
+            y += 6.0;
+            for hit in hits {
+                let row = Rect::from_min_size(pos2(left - 6.0, y), vec2(right - left + 12.0, HIT_H));
+                let resp = ui.interact(
+                    row,
+                    ui.scope_id().with(("search-hit", hit.symbol.clone())),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    painter.rect_filled(row, R_SM, p.surface_3);
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                txt(&painter, left, y + 14.0, &hit.symbol, theme::f_mono(11.5), p.text);
+                let name = truncate(ui, &hit.name, theme::f_text(11.0), (right - left) - 140.0);
+                txt(&painter, left + 70.0, y + 14.0, name, theme::f_text(11.0), p.muted);
+                txt_r(&painter, right, y + 14.0, &hit.exchange, theme::f_mono(10.0), p.faint);
+                if resp.clicked() {
+                    self.add_hit(&hit);
+                }
+                y += HIT_H;
+            }
+        } else if let Some(note) = self.search_note() {
+            let (text, colour) = note;
+            let text = truncate(ui, &text, theme::f_text(11.0), right - left);
+            txt(&painter, left, y + NOTE_H / 2.0, text, theme::f_text(11.0), colour);
+            y += NOTE_H;
+        }
+        // Settings.
+        y += 12.0;
+        txt(&painter, left, y + 6.0, "Settings", theme::f_label(), p.faint);
+        y += SETTINGS_H;
+        let settings_y = y;
+        for (row, label) in ["Poll interval", "Width", "Theme", "After-hours", "Quotes"]
+            .iter()
+            .enumerate()
+        {
+            txt(
+                &painter,
+                left,
+                settings_y + row as f32 * SETTING_ROW_H + SETTING_ROW_H / 2.0,
+                *label,
+                theme::f_text(11.5),
+                p.muted,
+            );
+        }
+        let mut poll_change = None;
+        let chips_w = 5.0 * 34.0;
+        if let Some(pick) = segmented(
+            ui,
+            &painter,
+            Rect::from_min_size(pos2(right - chips_w, y + 5.0), vec2(chips_w, 20.0)),
+            &["1s", "2s", "5s", "10s", "30s"],
+            POLL_CHOICES.iter().position(|s| *s == self.cfg.poll_secs),
+            p,
+        ) {
+            poll_change = POLL_CHOICES.get(pick).copied();
+        }
+        y += SETTING_ROW_H;
+        let width_pick = segmented(
+            ui,
+            &painter,
+            Rect::from_min_size(pos2(right - 88.0, y + 5.0), vec2(88.0, 20.0)),
+            &["Full", "Fit"],
+            Some(if self.cfg.width_mode == crate::config::WidthMode::Full {
+                0
+            } else {
+                1
+            }),
+            p,
+        );
+        if let Some(pick) = width_pick {
+            self.cfg.width_mode = if pick == 0 {
+                crate::config::WidthMode::Full
+            } else {
+                crate::config::WidthMode::Fit
+            };
+            self.requested_size = Vec2::ZERO;
+            self.save();
+        }
+        y += SETTING_ROW_H;
+        let theme_pick = segmented(
+            ui,
+            &painter,
+            Rect::from_min_size(pos2(right - 120.0, y + 5.0), vec2(120.0, 20.0)),
+            &["Dark", "Light"],
+            Some(if self.cfg.theme == crate::config::Theme::Dark {
+                0
+            } else {
+                1
+            }),
+            p,
+        );
+        y += SETTING_ROW_H;
+        let toggle_rect = Rect::from_min_size(pos2(right - 34.0, y + 8.0), vec2(34.0, 18.0));
+        let toggle = ui.interact(toggle_rect, ui.scope_id().with("toggle-after"), Sense::click());
+        paint_toggle(&painter, toggle_rect, self.cfg.show_after_hours, p, toggle.hovered());
+        if toggle.clicked() {
+            self.toggle_after_hours();
+        }
+        y += SETTING_ROW_H;
+        let check_rect = Rect::from_min_size(pos2(right - 78.0, y + 4.0), vec2(78.0, 22.0));
+        let check = ui.interact(check_rect, ui.scope_id().with("check-now"), Sense::click());
+        painter.rect_filled(check_rect, corner(R_MD), p.surface_2);
+        painter.rect_stroke(check_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+        if check.hovered() {
+            painter.rect_filled(check_rect, corner(R_MD), p.surface_3);
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        painter.text(
+            check_rect.center(),
+            Align2::CENTER_CENTER,
+            if self.fetching { "Checking…" } else { "Check now" },
+            theme::f_text(11.0),
+            p.text,
+        );
+        if check.clicked() {
+            self.last_attempt = None;
+            self.need_fetch = true;
+        }
+        y += SETTING_ROW_H;
+        if let Some(poll) = poll_change {
+            self.set_poll(poll);
+        }
+        if let Some(pick) = theme_pick {
+            self.set_theme(pick == 0);
+        }
+        // Footer: last update and a status dot.
+        painter.rect_filled(
+            Rect::from_min_size(pos2(left, y + 1.0), vec2(right - left, 1.0)),
+            0.0,
+            p.line,
+        );
+        let footer_y = y + 17.0;
+        let (dot, text) = match (&self.status, self.last_ok_at) {
+            (Some(reason), _) => (p.danger, format!("Fetch failed: {reason}")),
+            (None, Some(_)) => (
+                p.success,
+                format!("Updated {}", fmt_local(self.last_ok_unix.unwrap_or(0))),
+            ),
+            (None, None) => (p.faint, "Waiting for the first quote".to_string()),
+        };
+        painter.circle_filled(pos2(left + 3.0, footer_y), 3.0, dot);
+        let clipped = truncate(ui, &text, theme::f_mono(10.5), right - left - 14.0);
+        txt(&painter, left + 12.0, footer_y, clipped, theme::f_mono(10.5), p.muted);
+        // Clicks on the panel itself never close it.
+        let _ = ui.interact(panel, ui.scope_id().with("panel-bg"), Sense::click());
+    }
+
+    fn search_note(&self) -> Option<(String, Color32)> {
+        if let Some(err) = &self.search_err {
+            return Some((err.clone(), self.palette.danger));
+        }
+        let typed = self.add_text.trim();
+        if !typed.is_empty() && !self.search_for.is_empty() && self.search_for == typed {
+            return Some((
+                format!("No symbol found for \u{201c}{typed}\u{201d}"),
+                self.palette.faint,
+            ));
+        }
+        None
+    }
+}
+
+fn txt(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontId, color: Color32) {
+    painter.text(pos2(x, y), Align2::LEFT_CENTER, text, font, color);
+}
+
+fn txt_r(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontId, color: Color32) {
+    painter.text(pos2(x, y), Align2::RIGHT_CENTER, text, font, color);
+}
+
+fn truncate(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
+    if App::text_width(ui, text, font.clone()) <= max_w {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut probe = out.clone();
+        probe.push(ch);
+        probe.push('…');
+        if App::text_width(ui, &probe, font.clone()) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
+fn shadow(painter: &egui::Painter, rect: Rect, p: Palette, theme: crate::config::Theme) {
+    let base: u8 = match theme {
+        crate::config::Theme::Dark => 120,
+        crate::config::Theme::Light => 34,
+    };
+    for i in 0..6 {
+        let spread = 2.0 + i as f32 * 5.0;
+        let alpha = base.saturating_sub(i as u8 * 18) as f32 / 255.0;
+        let color = Color32::from_rgba_unmultiplied(0, 0, 0, (alpha * 255.0) as u8);
+        painter.rect_filled(
+            rect.expand(spread).translate(vec2(0.0, 8.0 + i as f32 * 4.0)),
+            corner(R_LG + spread),
+            color,
+        );
+    }
+    let _ = p;
+}
+
+// ---------------------------------------------------------------- icons ----
+
+fn paint_drag_handle(painter: &egui::Painter, center: Pos2, color: Color32) {
+    for row in 0..3 {
+        for col in 0..2 {
+            painter.circle_filled(
+                pos2(center.x - 1.5 + col as f32 * 3.0, center.y - 3.0 + row as f32 * 3.0),
+                0.9,
+                color,
+            );
+        }
+    }
+}
+
+fn paint_menu(painter: &egui::Painter, center: Pos2, color: Color32) {
+    for i in 0..3 {
+        let y = center.y - 3.5 + i as f32 * 3.5;
+        painter.line_segment([pos2(center.x - 5.5, y), pos2(center.x + 5.5, y)], stroke(1.4, color));
+    }
+}
+
+fn paint_refresh(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, angle: f32) {
+    let start = -std::f32::consts::FRAC_PI_2 + angle;
+    let sweep = std::f32::consts::TAU * 0.78;
+    let steps = 18;
+    let mut previous = pos2(center.x + radius * start.cos(), center.y + radius * start.sin());
+    for i in 1..=steps {
+        let a = start + sweep * (i as f32 / steps as f32);
+        let point = pos2(center.x + radius * a.cos(), center.y + radius * a.sin());
+        painter.line_segment([previous, point], stroke(1.3, color));
+        previous = point;
+    }
+    let end = start + sweep;
+    let tip = pos2(center.x + radius * end.cos(), center.y + radius * end.sin());
+    let tangent = vec2(-end.sin(), end.cos());
+    let inward = vec2(end.cos(), end.sin());
+    painter.line_segment([tip, tip - tangent * 3.4 + inward * 1.2], stroke(1.3, color));
+    painter.line_segment([tip, tip - tangent * 3.4 - inward * 1.2], stroke(1.3, color));
+}
+
+fn paint_close(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let s = 3.6;
+    painter.line_segment(
+        [pos2(center.x - s, center.y - s), pos2(center.x + s, center.y + s)],
+        stroke(1.3, color),
+    );
+    painter.line_segment(
+        [pos2(center.x + s, center.y - s), pos2(center.x - s, center.y + s)],
+        stroke(1.3, color),
+    );
+}
+
+fn paint_theme(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, bg: Color32) {
+    // A half disc, cut by the bar's own background: light on one side, dark on the other.
+    painter.circle_filled(center, radius, color);
+    let cut = Rect::from_min_size(
+        pos2(center.x, center.y - radius - 1.0),
+        vec2(radius + 1.0, radius * 2.0 + 2.0),
+    );
+    painter.rect_filled(cut, 0.0, bg);
+    painter.circle_stroke(center, radius, stroke(1.1, color));
+}
+
+fn paint_check(painter: &egui::Painter, center: Pos2, color: Color32) {
+    painter.line_segment(
+        [pos2(center.x - 3.5, center.y), pos2(center.x - 0.5, center.y + 3.0)],
+        stroke(1.4, color),
+    );
+    painter.line_segment(
+        [
+            pos2(center.x - 0.5, center.y + 3.0),
+            pos2(center.x + 4.0, center.y - 3.5),
+        ],
+        stroke(1.4, color),
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    Up,
+    Down,
+    Close,
+    Check,
+}
+
+/// A 22 px icon button. Returns `None` when the button is disabled.
+fn icon_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    p: Palette,
+    enabled: bool,
+    icon: Icon,
+) -> Option<bool> {
+    if !enabled {
+        paint_icon(painter, rect.center(), p.faint.gamma_multiply(0.5), icon);
+        return None;
+    }
+    let resp: Response = ui.interact(
+        rect,
+        ui.scope_id().with(("icon", rect.min.x as i32, rect.min.y as i32)),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        painter.rect_filled(rect, corner(R_SM), p.surface_3);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let color = if icon == Icon::Close && resp.hovered() {
+        p.danger
+    } else {
+        p.muted
+    };
+    paint_icon(painter, rect.center(), color, icon);
+    Some(resp.clicked())
+}
+
+fn paint_icon(painter: &egui::Painter, center: Pos2, color: Color32, icon: Icon) {
+    match icon {
+        Icon::Up | Icon::Down => {
+            let dir = if icon == Icon::Up { -1.0 } else { 1.0 };
+            painter.line_segment(
+                [
+                    pos2(center.x - 3.5, center.y + dir * 1.8),
+                    pos2(center.x, center.y - dir * 1.8),
+                ],
+                stroke(1.4, color),
+            );
+            painter.line_segment(
+                [
+                    pos2(center.x, center.y - dir * 1.8),
+                    pos2(center.x + 3.5, center.y + dir * 1.8),
+                ],
+                stroke(1.4, color),
+            );
+        }
+        Icon::Close => paint_close(painter, center, color),
+        Icon::Check => paint_check(painter, center, color),
+    }
+}
+
+fn paint_toggle(painter: &egui::Painter, rect: Rect, on: bool, p: Palette, hovered: bool) {
+    let track = if on {
+        p.text
+    } else if hovered {
+        p.line_strong
+    } else {
+        p.line_strong
+    };
+    painter.rect_filled(rect, corner(9.0), track);
+    let knob_x = if on { rect.right() - 9.0 } else { rect.left() + 9.0 };
+    painter.circle_filled(pos2(knob_x, rect.center().y), 6.0, p.bg);
+}
+
+/// A small segmented control. Returns the picked index.
+fn segmented(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    p: Palette,
+) -> Option<usize> {
+    painter.rect_filled(rect, corner(R_MD), p.surface_2);
+    painter.rect_stroke(rect, corner(R_MD), stroke(1.0, p.line), StrokeKind::Inside);
+    let n = labels.len().max(1);
+    let width = rect.width() / n as f32;
+    let mut picked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            pos2(rect.left() + width * i as f32, rect.top()),
+            vec2(width, rect.height()),
+        );
+        let resp = ui.interact(
+            cell,
+            ui.scope_id().with(("seg", rect.min.x as i32, rect.min.y as i32, i)),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if selected == Some(i) {
+            painter.rect_filled(cell.shrink(2.0), corner(R_SM + 2.0), p.surface_3);
+            painter.rect_stroke(
+                cell.shrink(2.0),
+                corner(R_SM + 2.0),
+                stroke(1.0, p.line_strong),
+                StrokeKind::Inside,
+            );
+        }
+        painter.text(
+            cell.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            theme::f_mono(10.0),
+            if selected == Some(i) { p.text } else { p.muted },
+        );
+        if resp.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
