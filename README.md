@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.1.
+Version 0.1.2.
 
 ![The bar](docs/bar-dark.png)
 
@@ -32,7 +32,7 @@ clone builds as it is.
 
 ```
 cargo fmt --check
-cargo test                    # 44 tests
+cargo test                    # 49 tests
 cargo build --release         # finishes with no warnings
 ```
 
@@ -40,9 +40,29 @@ Three modes need no window and print to the console:
 
 ```
 tb-cli --check AAPL                  fetch one symbol and print what parsed
+tb-cli --search aple                 run the panel's search and print the rows
 tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
 tb-cli --render-shot out.png         draw the bar to a PNG
 ```
+
+## Search
+
+Typing in the panel's field asks Yahoo's search endpoint; every hit is a row
+under the field, with the symbol, the name and the exchange. The first row is
+the one Enter adds, the arrow keys move that mark, a click adds the row it is
+on, and Escape closes the panel and clears the field. A plain line says what is
+happening: `Type a symbol or a name`, `Looking…`, or
+`No match for "aapxxx", did you mean AAPL?`. A failed request keeps the rows
+that are already there and prints the reason in that line.
+
+Yahoo is not always close enough, so a short local list in `src/suggest.rs`
+(`AAPL`, `MSFT`, `NVDA`, `BTC-USD`, `ETH-USD`, `LLOY.L`, `AZN.L`, `^FTSE`,
+`^GSPC`, `EURUSD=X` and about twenty more) is matched by edit distance of one
+or two characters against the symbol, its parts and the words of the name.
+Those rows are added after Yahoo's and marked `close match`. So `btc` and
+`bitcoin` reach `BTC-USD`, `ftse` reaches `^FTSE`, and `aple` offers AAPL even
+though Yahoo answers with APLE. Short words and short queries get one edit at
+most, so `btc` does not drift onto `intc`.
 
 ## Config
 
