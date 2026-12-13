@@ -47,7 +47,7 @@ pub fn shown(url: &str, key: &str) -> String {
     redact(url, key)
 }
 
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     let text = text.trim();
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {

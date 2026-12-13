@@ -108,6 +108,12 @@ There is no Yahoo key: Yahoo needs nothing at all.
   change when it holds `change`, and a percent when it holds `pct` or
   `percent`. A missing price or change column gets a plain line, and that
   symbol stays on Yahoo.
+- **Live socket:** `wss://app.chartswatcher.com/api/v1/websocket?user_id=…&api_key=…`
+  subscribes the chart list and reads each `ToplistUpdate`. The `column_desc` in
+  `ToplistConfirm` names each column, so the price, change and per cent are
+  found by name. The URI holds the key, so it is redacted in every line. The
+  Data row shows `Live` while the socket is subscribed and `Polling` when it
+  fell back; the REST call then runs every 30 s or every 10 s.
 - **Fallback:** if the call fails, or a symbol has no row, that symbol is
   fetched from Yahoo. Each row shows a small `CW` or `Yahoo` mark, and the panel
   prints the reason under the Data section.

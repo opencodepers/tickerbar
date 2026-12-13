@@ -42,14 +42,14 @@ const FIELD_TEXT: f32 = 14.0;
 /// One source of truth for the panel's height, used by the window and the renderer.
 /// Height of the Data block: label, Source, User ID, API key, Chart list,
 /// the buttons, and the fallback line when there is one.
-pub(crate) fn data_height(chartswatcher: bool, fallback: bool) -> f32 {
+pub(crate) fn data_height(chartswatcher: bool, line: bool) -> f32 {
     let mut height = SETTINGS_GAP + SETTING_ROW_H + GREY_H;
     if chartswatcher {
         height += SETTING_ROW_H + GREY_H; // user id, its grey line
         height += SETTING_ROW_H + GREY_H; // api key, its grey line
         height += SETTING_ROW_H + GREY_H; // chart list, its grey line
         height += BUTTON_H;
-        if fallback {
+        if line {
             height += GREY_H;
         }
     }
@@ -1142,6 +1142,18 @@ impl App {
             theme::f_label(),
             p.faint,
         );
+        // The socket's word, when ChartsWatcher is picked.
+        if self.cfg.source == Source::ChartsWatcher {
+            let (dot, word) = match &self.cw_live {
+                crate::cwlive::State::Live => (p.success, "Live"),
+                crate::cwlive::State::Connecting => (p.muted, "Connecting"),
+                crate::cwlive::State::Off => (p.faint, "Polling"),
+                crate::cwlive::State::Polling { .. } => (p.danger, "Polling"),
+            };
+            let word_y = y + SETTING_ROW_H / 2.0;
+            painter.circle_filled(pos2(left + 34.0, word_y), 3.0, dot);
+            txt(&painter, left + 42.0, word_y, word, theme::f_mono(9.5), p.muted);
+        }
         let source_rect = Rect::from_min_size(pos2(right - SOURCE_W, y + 5.0), vec2(SOURCE_W, 20.0));
         let source_labels = ["Yahoo", "ChartsWatcher"];
         let source_pick = segmented(
@@ -1272,13 +1284,13 @@ impl App {
                 self.save_data();
             }
             y += BUTTON_H;
-            if let Some(reason) = self.cw_fallback.clone() {
-                let line = truncate(
-                    ui,
-                    &format!("Yahoo fallback: {reason}"),
-                    theme::f_mono(9.5),
-                    right - left,
-                );
+            let line = self.cw_note.clone().or_else(|| {
+                self.cw_fallback
+                    .clone()
+                    .map(|reason| format!("Yahoo fallback: {reason}"))
+            });
+            if let Some(text) = line {
+                let line = truncate(ui, &text, theme::f_mono(9.5), right - left);
                 txt(&painter, left, y + GREY_H / 2.0, line, theme::f_mono(9.5), p.danger);
                 y += GREY_H;
             }

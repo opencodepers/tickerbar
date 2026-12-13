@@ -6,6 +6,7 @@ pub use eframe::egui;
 pub mod app;
 pub mod config;
 pub mod cw;
+pub mod cwlive;
 pub mod find;
 pub mod icon;
 pub mod model;

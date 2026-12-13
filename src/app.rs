@@ -2,6 +2,7 @@
 
 use crate::config::{Config, Source, WidthMode};
 use crate::cw;
+use crate::cwlive;
 use crate::model::Quote;
 use crate::proto::Pricing;
 use crate::stream::{Stream, StreamEvent, StreamState};
@@ -123,6 +124,14 @@ pub struct App {
     pub cw_test: Option<String>,
     /// Why the ChartsWatcher feed fell back to Yahoo, when it did.
     pub cw_fallback: Option<String>,
+    /// The live ChartsWatcher socket, when the source, id, key and list are set.
+    pub cw_socket: Option<cwlive::Ticker>,
+    /// What the socket is doing: Live, Polling, Connecting or Off.
+    pub cw_live: cwlive::State,
+    /// The column ids the socket's `column_desc` named.
+    pub cw_columns: cwlive::Columns,
+    /// The last socket line, already redacted.
+    pub cw_note: Option<String>,
     cw_seq: u64,
     cw_pending: u64,
     /// Rects of the panel controls, filled while the panel is drawn.
@@ -308,6 +317,10 @@ impl App {
             cw_listing: false,
             cw_test: None,
             cw_fallback: None,
+            cw_socket: None,
+            cw_live: cwlive::State::Off,
+            cw_columns: cwlive::Columns::default(),
+            cw_note: None,
             cw_seq: 0,
             cw_pending: 0,
             panel_w: PANEL_W,
@@ -367,6 +380,92 @@ impl App {
         }
     }
 
+    /// Start the ChartsWatcher socket when everything it needs is saved. There
+    /// is only ever one: the old one is dropped before a new one connects.
+    pub fn ensure_cw_socket(&mut self) {
+        let ready = self.cfg.source == Source::ChartsWatcher
+            && !self.cfg.cw_user.trim().is_empty()
+            && !self.cfg.cw_key.trim().is_empty()
+            && !self.cfg.cw_config.trim().is_empty();
+        if !ready || self.headless || !self.persist {
+            if self.cw_socket.take().is_some() {
+                self.cw_live = cwlive::State::Off;
+            }
+            return;
+        }
+        if self.cw_socket.is_some() {
+            return;
+        }
+        self.cw_live = cwlive::State::Connecting;
+        self.cw_socket = Some(cwlive::Ticker::connect(
+            cwlive::HOST,
+            &self.cfg.cw_user,
+            &self.cfg.cw_key,
+            &self.cfg.cw_config,
+        ));
+    }
+
+    /// Drop the socket, so a saved change starts a fresh subscription.
+    pub fn restart_cw_socket(&mut self) {
+        self.cw_socket = None;
+        self.cw_live = cwlive::State::Off;
+        self.cw_columns = cwlive::Columns::default();
+        self.cw_note = None;
+        self.ensure_cw_socket();
+    }
+
+    /// Drain the socket: state, the column map, rows and errors. True when
+    /// anything arrived, so the bar repaints at once.
+    pub fn ingest_cw(&mut self, now: f64, now_unix: i64) -> bool {
+        let mut events = Vec::new();
+        if let Some(socket) = &self.cw_socket {
+            while let Ok(event) = socket.events.try_recv() {
+                events.push(event);
+            }
+        }
+        let changed = !events.is_empty();
+        for event in events {
+            match event {
+                cwlive::Event::State(state) => self.cw_live = state,
+                cwlive::Event::Columns(columns) => {
+                    self.cw_note = columns.missing();
+                    self.cw_columns = columns;
+                }
+                cwlive::Event::Row(row) => self.apply_cw_row(&row, now, now_unix),
+                cwlive::Event::Error { code, msg } => {
+                    self.cw_note = Some(self.clean(&format!("socket error {code}: {msg}")));
+                    self.cw_live = cwlive::State::Polling { reason: msg };
+                }
+            }
+        }
+        changed
+    }
+
+    /// One live row as a tick: price, change and per cent into the bar.
+    pub fn apply_cw_row(&mut self, row: &cwlive::RowValues, now: f64, now_unix: i64) {
+        let Some(price) = row.price.filter(|price| *price > 0.0) else {
+            return;
+        };
+        let tick = Pricing {
+            symbol: row.symbol.clone(),
+            price,
+            time_ms: now_unix.saturating_mul(1000),
+            currency: String::new(),
+            exchange: String::new(),
+            hours_code: None,
+            kind_code: None,
+            change: row.change,
+            change_pct: row.pct,
+            day_high: None,
+            day_low: None,
+            volume: None,
+            last_size: None,
+            price_hint: None,
+            short_name: None,
+        };
+        self.apply_tick(tick, now);
+    }
+
     pub fn symbols(&self) -> Vec<String> {
         self.entries.iter().map(|e| e.symbol.clone()).collect()
     }
@@ -377,8 +476,12 @@ impl App {
         }
     }
 
-    /// 2 s while a market is open, 30 s when every symbol is closed.
+    /// ChartsWatcher: 30 s while its socket is live, 10 s when it is not.
+    /// Yahoo: the chosen poll while a market is open, 30 s when all are closed.
     pub fn effective_poll(&self) -> f64 {
+        if self.cfg.source == Source::ChartsWatcher {
+            return if self.cw_live.is_live() { 30.0 } else { 10.0 };
+        }
         let any_live = self.entries.iter().any(|e| match &e.quote {
             Some(q) => q.market_state.is_live(),
             None => true,
@@ -932,6 +1035,7 @@ impl App {
         self.last_attempt = None;
         self.cw_fallback = None;
         self.save();
+        self.restart_cw_socket();
     }
 
     /// Write the user id, the key and the chart list to config.json.
@@ -952,6 +1056,7 @@ impl App {
         self.need_fetch = true;
         self.last_attempt = None;
         self.save();
+        self.restart_cw_socket();
     }
 
     /// Test connection: `GET /data/v1/symbols` is the auth check. It uses the
@@ -1027,7 +1132,10 @@ impl App {
 
     /// Height of the Data block, so the window and the renderer agree.
     pub fn data_height(&self) -> f32 {
-        crate::ui::data_height(self.cfg.source == Source::ChartsWatcher, self.cw_fallback.is_some())
+        crate::ui::data_height(
+            self.cfg.source == Source::ChartsWatcher,
+            self.cw_fallback.is_some() || self.cw_note.is_some(),
+        )
     }
 
     fn tick(&mut self, ctx: &Context) {
@@ -1078,6 +1186,10 @@ impl App {
             self.confirm_remove = None;
         }
         self.ingest(now, self.now_unix);
+        self.ensure_cw_socket();
+        if self.ingest_cw(now, self.now_unix) {
+            ctx.request_repaint();
+        }
     }
 
     /// Typing a symbol on the bar opens the panel with the field ready.
