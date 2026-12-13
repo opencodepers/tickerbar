@@ -642,13 +642,23 @@ impl App {
                 child_click = true;
                 detail_pick = Some(index);
             }
+            if hover.secondary_clicked() {
+                child_click = true;
+                self.selected = Some(index);
+                self.context_menu = Some(index);
+            }
             let card_open = self.panel_open || self.detail.is_some();
             if hover.hovered() && !card_open {
                 self.hover = Some(index);
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if self.selected == Some(index) {
-                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_3);
+                painter.rect_stroke(
+                    block.shrink2(vec2(0.0, 5.0)),
+                    R_SM,
+                    stroke(1.5, p.text),
+                    StrokeKind::Inside,
+                );
             }
             if hover.hovered() && !card_open {
                 painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
@@ -710,6 +720,75 @@ impl App {
                 painter.circle_filled(pos2(block.right() - 10.0, cy), 2.0, p.muted);
             }
             self.block_rects.push(block);
+        }
+        // Right-click context menu for a block.
+        if let Some(menu_index) = self.context_menu {
+            let anchor = self.block_rects.get(menu_index).copied().unwrap_or(bar);
+            let menu_w = 132.0;
+            let item_h = 20.0;
+            let menu_h = item_h * crate::app::CONTEXT_MENU_ITEMS.len() as f32 + 8.0;
+            let mut menu_rect = Rect::from_min_size(
+                pos2(anchor.right().min(full.right() - menu_w - 4.0), anchor.bottom()),
+                vec2(menu_w, menu_h),
+            );
+            if menu_rect.bottom() > full.bottom() {
+                menu_rect = Rect::from_min_size(pos2(menu_rect.left(), anchor.top() - menu_h), vec2(menu_w, menu_h));
+            }
+            painter.rect_filled(menu_rect, corner(R_MD), p.surface);
+            painter.rect_stroke(menu_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+            let mut action: Option<&str> = None;
+            for (i, label) in crate::app::CONTEXT_MENU_ITEMS.iter().enumerate() {
+                let row = Rect::from_min_size(
+                    pos2(menu_rect.left() + 4.0, menu_rect.top() + 4.0 + i as f32 * item_h),
+                    vec2(menu_w - 8.0, item_h),
+                );
+                let resp = ui.interact(row, ui.scope_id().with(("ctx-menu", *label)), Sense::click());
+                if resp.hovered() {
+                    painter.rect_filled(row, R_SM, p.surface_2);
+                }
+                txt(
+                    &painter,
+                    row.left() + 6.0,
+                    row.center().y,
+                    *label,
+                    theme::f_text(11.5),
+                    p.text,
+                );
+                if resp.clicked() {
+                    action = Some(*label);
+                }
+            }
+            // Close on a left click outside.
+            if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+                && !menu_rect.contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default())
+            {
+                self.context_menu = None;
+            }
+            if let Some(label) = action {
+                match label {
+                    "Open details" => {
+                        self.detail = Some(menu_index);
+                        self.context_menu = None;
+                    }
+                    "Move left" => {
+                        self.move_stock(menu_index, true);
+                        self.context_menu = None;
+                    }
+                    "Move right" => {
+                        if menu_index + 1 < self.entries.len() {
+                            self.move_stock(menu_index, false);
+                        }
+                        self.context_menu = None;
+                    }
+                    "Remove" => {
+                        self.confirm_remove = Some((menu_index, self.now));
+                        self.context_menu = None;
+                    }
+                    _ => {
+                        self.context_menu = None;
+                    }
+                }
+            }
         }
         // A click on a block only selects it: no popup, no second window.
         if let Some(index) = detail_pick {

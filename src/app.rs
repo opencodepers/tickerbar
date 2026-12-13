@@ -66,6 +66,17 @@ pub fn snap_to_edges(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), t
 pub const BACKOFF: [u64; 5] = [1, 2, 4, 8, 15];
 pub const BACKOFF_STEPS: [u64; 5] = [1, 2, 4, 8, 15];
 
+/// Items in the right-click menu of a symbol block.
+pub const CONTEXT_MENU_ITEMS: &[&str] = &[
+    "Open details",
+    "Add alert",
+    "Copy symbol",
+    "Copy price",
+    "Move left",
+    "Move right",
+    "Remove",
+];
+
 /// The facts a symbol block can show, in the order the chooser lists them.
 pub const FIELDS: &[&str] = &[
     "symbol",
@@ -309,6 +320,7 @@ pub struct App {
     pub persist: bool,
     /// The block a click picked. It is only a highlight: no popup opens.
     pub selected: Option<usize>,
+    pub context_menu: Option<usize>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
     pub detail: Option<usize>,
@@ -503,6 +515,7 @@ impl App {
             render_panel: false,
             persist: false,
             selected: None,
+            context_menu: None,
             snapped_pending: None,
             detail: None,
             detail_rects: Vec::new(),
@@ -1726,17 +1739,73 @@ impl App {
         let now = self.now;
         self.handle_tray(ctx);
 
+        // Escape closes the innermost thing first.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.close_panel();
-            self.selected = None;
-            self.detail = None;
-            self.add_text.clear();
-            self.search_hits.clear();
-            self.local_hits.clear();
-            self.search_err = None;
-            self.search_query.clear();
-            self.yahoo_for = None;
-            self.search_picked = 0;
+            if self.context_menu.is_some() {
+                self.context_menu = None;
+            } else if self.detail.is_some() {
+                self.detail = None;
+            } else if self.panel_open {
+                self.close_panel();
+                self.add_text.clear();
+                self.search_hits.clear();
+                self.local_hits.clear();
+                self.search_err = None;
+                self.search_query.clear();
+                self.yahoo_for = None;
+                self.search_picked = 0;
+            }
+        }
+        // Keyboard shortcuts while the bar has focus.
+        if !ctx.egui_wants_keyboard_input() {
+            let ctrl = ctx.input(|i| i.modifiers.ctrl);
+            if ctx.input(|i| i.key_pressed(egui::Key::Slash)) || (ctrl && ctx.input(|i| i.key_pressed(egui::Key::F))) {
+                self.panel_open = true;
+                self.focus_add = true;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                if let Some(s) = self.selected {
+                    if s > 0 {
+                        self.selected = Some(s - 1);
+                    }
+                } else if !self.entries.is_empty() {
+                    self.selected = Some(0);
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                if let Some(s) = self.selected {
+                    if s + 1 < self.entries.len() {
+                        self.selected = Some(s + 1);
+                    }
+                } else if !self.entries.is_empty() {
+                    self.selected = Some(0);
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && self.selected.is_some() {
+                self.toggle_detail(self.selected.unwrap());
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Delete)) && self.selected.is_some() {
+                self.confirm_remove = self.selected.map(|i| (i, self.now));
+            }
+            if ctrl {
+                for n in 1..=9usize {
+                    let key = match n {
+                        1 => egui::Key::Num1,
+                        2 => egui::Key::Num2,
+                        3 => egui::Key::Num3,
+                        4 => egui::Key::Num4,
+                        5 => egui::Key::Num5,
+                        6 => egui::Key::Num6,
+                        7 => egui::Key::Num7,
+                        8 => egui::Key::Num8,
+                        9 => egui::Key::Num9,
+                        _ => egui::Key::Num1,
+                    };
+                    if ctx.input(|i| i.key_pressed(key)) && n - 1 < self.entries.len() {
+                        self.selected = Some(n - 1);
+                    }
+                }
+            }
         }
         if self.debug_input && ctx.input(|i| i.pointer.any_pressed()) {
             let pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
