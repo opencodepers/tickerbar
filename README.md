@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.4.
+Version 0.1.5.
 
 ![The bar](docs/bar-dark.png)
 
@@ -45,7 +45,7 @@ empty.
 
 ```
 cargo fmt --check
-cargo test                    # 56 tests
+cargo test                    # 59 tests
 cargo build --release         # finishes with no warnings
 ```
 
@@ -58,6 +58,7 @@ tb-cli --cw-configs                  list the ChartsWatcher configs (token from 
 tb-cli --cw-data ID AAPL             print the raw ChartsWatcher data answer once
 tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
 tb-cli --render-shot out.png         draw the bar to a PNG
+  --panel [--light] [--debug-input]  draw the panel, with the click trace
 ```
 
 ## Search
@@ -102,6 +103,19 @@ The data answer is not in the OpenAPI document, so the app finds the usual
 field names (`price`, `previousClose`, `open`, `dayHigh`, `dayLow`, `volume`,
 `time`) at any depth. `tb-cli --cw-data ID SYMBOL` prints the raw answer once
 with the token hidden, to check the shape against a real one.
+
+## Panel input
+
+Every control in the panel answers a click. The panel's own background is
+registered before the controls, because egui gives a click to the widget added
+last: registered after them, it covered every control and swallowed every
+click. `tickerbar.exe --debug-input` draws one line at the bottom of the panel
+with the last click position and the name of the control that took it, and
+keeps a short log of the search sequence numbers.
+
+A search has a hard 8 s deadline. If the answer does not come back, the panel
+stops saying `Looking…` and says the search timed out. The search thread also
+survives a panic, so a broken answer cannot leave the panel waiting.
 
 ## Config
 
