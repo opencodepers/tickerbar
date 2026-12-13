@@ -89,13 +89,15 @@ pub const MOVER_CRYPTO: &[&str] = &[
 
 /// Split a list of (symbol, price, change_pct) into top 5 gainers and top 5
 /// losers, sorted as required.
-pub fn split_movers(items: &[(String, f64, f64)]) -> (Vec<(String, f64, f64)>, Vec<(String, f64, f64)>) {
-    let mut gainers: Vec<_> = items.iter().filter(|i| i.2 > 0.0).cloned().collect();
-    gainers.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
-    gainers.truncate(5);
-    let mut losers: Vec<_> = items.iter().filter(|i| i.2 < 0.0).cloned().collect();
-    losers.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
-    losers.truncate(5);
+pub fn split_movers(
+    items: &[(String, String, f64, f64)],
+) -> (Vec<(String, String, f64, f64)>, Vec<(String, String, f64, f64)>) {
+    let mut gainers: Vec<_> = items.iter().filter(|i| i.3 > 0.0).cloned().collect();
+    gainers.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+    gainers.truncate(8);
+    let mut losers: Vec<_> = items.iter().filter(|i| i.3 < 0.0).cloned().collect();
+    losers.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+    losers.truncate(8);
     (gainers, losers)
 }
 
@@ -347,9 +349,9 @@ pub struct App {
     pub context_menu: Option<usize>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
-    pub top_movers: Vec<(String, f64, f64)>,
-    pub top_losers: Vec<(String, f64, f64)>,
-    pub top_crypto: Vec<(String, f64, f64)>,
+    pub top_movers: Vec<(String, String, f64, f64)>,
+    pub top_losers: Vec<(String, String, f64, f64)>,
+    pub top_crypto: Vec<(String, String, f64, f64)>,
     pub sidebar_tab: usize,
     pub crypto_age: Option<std::time::Instant>,
     pub crypto_last_fetch: f64,
@@ -358,7 +360,8 @@ pub struct App {
     pub sidebar_scroll: f32,
     #[cfg(windows)]
     pub hwnd: Option<usize>,
-    pub movers_rx: Option<std::sync::mpsc::Receiver<(Vec<(String, f64, f64)>, Vec<(String, f64, f64)>)>>,
+    pub movers_rx:
+        Option<std::sync::mpsc::Receiver<(Vec<(String, String, f64, f64)>, Vec<(String, String, f64, f64)>)>>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
     pub detail: Option<usize>,
@@ -1945,17 +1948,19 @@ impl App {
                 let mut stock_items = Vec::new();
                 for (sym, res) in stock_results {
                     if let Ok(q) = res {
-                        stock_items.push((sym, q.price, q.change_pct()));
+                        let name = if q.name.is_empty() { sym.clone() } else { q.name.clone() };
+                        stock_items.push((sym, name, q.price, q.change_pct()));
                     }
                 }
                 let crypto_results = crate::yahoo::fetch_batch(&agent, &crypto_symbols, now_unix);
                 let mut crypto_items = Vec::new();
                 for (sym, res) in crypto_results {
                     if let Ok(q) = res {
-                        crypto_items.push((sym, q.price, q.change_pct()));
+                        let name = if q.name.is_empty() { sym.clone() } else { q.name.clone() };
+                        crypto_items.push((sym, name, q.price, q.change_pct()));
                     }
                 }
-                crypto_items.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+                crypto_items.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
                 crypto_items.truncate(8);
                 let _ = tx.send((stock_items, crypto_items));
             });
@@ -1986,10 +1991,10 @@ impl App {
                 lines.push(format!("{} {} stale={}", e.symbol, price, stale));
             }
             lines.push("---movers---".to_string());
-            for (sym, price, pct) in &self.top_movers {
+            for (sym, _name, price, pct) in &self.top_movers {
                 lines.push(format!("GAINER {} {:.2} {:+.2}%", sym, price, pct));
             }
-            for (sym, price, pct) in &self.top_losers {
+            for (sym, _name, price, pct) in &self.top_losers {
                 lines.push(format!("LOSER {} {:.2} {:+.2}%", sym, price, pct));
             }
             if let Some(dir) = crate::config::dir() {
@@ -2244,6 +2249,15 @@ pub fn collect_clip_rects(
         out.push(r);
     }
     out
+}
+
+/// Resolve the display name for a symbol: prefer the cached name, fall back
+/// to the symbol itself.
+pub fn display_name<'a>(symbol: &'a str, name: Option<&'a str>) -> &'a str {
+    match name {
+        Some(n) if !n.is_empty() && n != symbol => n,
+        _ => symbol,
+    }
 }
 
 /// Pure hit test: is a point inside the union of the given rects?

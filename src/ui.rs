@@ -695,22 +695,22 @@ impl App {
             }
             // rows
             let mut y = tab_y + 28.0;
-            let rows: Vec<(String, String, f64, f64)> = if self.sidebar_tab == 0 {
+            let rows: Vec<(String, String, String, f64, f64)> = if self.sidebar_tab == 0 {
                 self.top_movers
                     .iter()
                     .take(8)
                     .enumerate()
-                    .map(|(i, (s, price, pct))| (format!("{}", i + 1), s.clone(), *price, *pct))
+                    .map(|(i, (s, name, price, pct))| (format!("{}", i + 1), s.clone(), name.clone(), *price, *pct))
                     .collect()
             } else {
                 self.top_crypto
                     .iter()
                     .take(8)
                     .enumerate()
-                    .map(|(i, (s, price, pct))| (format!("{}", i + 1), s.clone(), *price, *pct))
+                    .map(|(i, (s, name, price, pct))| (format!("{}", i + 1), s.clone(), name.clone(), *price, *pct))
                     .collect()
             };
-            for (rank, sym, price, pct) in &rows {
+            for (rank, sym, name, price, pct) in &rows {
                 if y + 40.0 > side_rect.bottom() - 24.0 {
                     break;
                 }
@@ -759,14 +759,17 @@ impl App {
                     theme::f_text(12.0),
                     p.text,
                 );
-                txt(
-                    &painter,
-                    side_rect.left() + 24.0,
-                    y + 18.0,
-                    sym,
-                    theme::f_text(9.0),
-                    p.muted,
-                );
+                if name != sym {
+                    let disp_name = truncate(ui, name, theme::f_text(9.0), side_rect.width() - 80.0);
+                    txt(
+                        &painter,
+                        side_rect.left() + 24.0,
+                        y + 18.0,
+                        disp_name,
+                        theme::f_text(9.0),
+                        p.muted,
+                    );
+                }
                 let pct_color = if *pct >= 0.0 { p.success } else { p.danger };
                 txt_r(
                     &painter,
@@ -1751,7 +1754,7 @@ fn text_field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, password:
     )
 }
 
-fn truncate(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
+pub fn truncate(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
     if App::text_width(ui, text, font.clone()) <= max_w {
         return text.to_string();
     }
