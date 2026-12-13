@@ -12,6 +12,7 @@ serde_json = "1"
 ureq = { version = "2.12", default-features = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 png = "0.17"
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 [profile.release]
 opt-level = "s"
