@@ -37,6 +37,13 @@ fn main() {
             let secs = args.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(30.0);
             std::process::exit(stream_check(symbols, secs));
         }
+        "--search" => {
+            let Some(text) = args.get(1) else {
+                eprintln!("usage: tb-cli --search TEXT");
+                std::process::exit(2);
+            };
+            std::process::exit(search(text));
+        }
         "--render-shot" => {
             let mut path: Option<String> = None;
             let mut panel = false;
@@ -71,8 +78,47 @@ fn usage() {
     println!("Tickerbar command line");
     println!("  tb-cli --check SYMBOL           fetch one symbol and print what parsed");
     println!("  tb-cli --stream SYMBOLS [SECS]  listen for live ticks and print each one");
+    println!("  tb-cli --search TEXT            run the panel's search and print the rows");
     println!("  tb-cli --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip, --detail)");
     println!("The bar itself is tickerbar.exe, or `cargo run --bin tickerbar`.");
+}
+
+/// The panel's search: Yahoo first, then the local near-miss list.
+fn search(text: &str) -> i32 {
+    let agent = yahoo::agent();
+    let mut hits = match yahoo::search(&agent, text) {
+        Ok(hits) => hits,
+        Err(err) => {
+            // The panel keeps old rows and shows this line; here it is the end.
+            println!("search failed: {err}");
+            return 1;
+        }
+    };
+    let seen: Vec<String> = hits.iter().map(|hit| hit.symbol.clone()).collect();
+    let room = 8usize.saturating_sub(hits.len());
+    hits.extend(tickerbar::suggest::fuzzy(text, &seen, room));
+    if hits.is_empty() {
+        match tickerbar::suggest::nearest(text) {
+            Some(symbol) => println!("No match for \u{201c}{text}\u{201d}, did you mean {symbol}?"),
+            None => println!("No match for \u{201c}{text}\u{201d}"),
+        }
+        return 2;
+    }
+    for (index, hit) in hits.iter().enumerate() {
+        let tag = hit
+            .why
+            .as_ref()
+            .map(|why| format!("  [{why}]"))
+            .unwrap_or_else(|| format!("  {}", hit.exchange));
+        println!(
+            "{}{:<10} {:<34}{}",
+            if index == 0 { "> " } else { "  " },
+            hit.symbol,
+            hit.name,
+            tag
+        );
+    }
+    0
 }
 
 fn check(symbol: &str) -> i32 {
@@ -196,12 +242,9 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
     if panel {
         app.panel_open = true;
         app.render_panel = true;
-        app.add_text = "appl".to_string();
-        app.search_for = "appl".to_string();
-        match yahoo::search(&agent, "appl") {
-            Ok(hits) => app.search_hits = hits,
-            Err(err) => app.search_err = Some(err),
-        }
+        // `aple` shows both a Yahoo row and a close match from the local list.
+        app.add_text = "aple".to_string();
+        app.apply_search("aple".to_string(), yahoo::search(&agent, "aple"));
     }
 
     // Let the real socket connect, so the screenshot shows the true stream state.
