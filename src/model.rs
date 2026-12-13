@@ -56,11 +56,36 @@ impl MarketState {
     }
 }
 
+/// Which extended session a price came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session {
+    Pre,
+    Post,
+}
+
+impl Session {
+    /// The short marker the bar shows: `AM` before the open, `PM` after it.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Pre => "AM",
+            Self::Post => "PM",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pre => "pre-market",
+            Self::Post => "after-hours",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AfterHours {
     pub price: f64,
     pub change: f64,
     pub change_pct: f64,
+    pub session: Session,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,9 +136,13 @@ impl Quote {
         fmt_pct(self.change_pct())
     }
 
-    /// The after-hours part exactly as in the reference bar: `(After: -0.17 -2.72%)`.
+    /// The extended-session part, e.g. `PM 339.46 +0.24%`. The regular price
+    /// stays where it is; this only appears while the regular market is shut.
     pub fn after_str(&self) -> Option<String> {
-        self.after.as_ref().map(fmt_after)
+        if self.market_state == MarketState::Open {
+            return None;
+        }
+        self.after.as_ref().map(|after| fmt_after(after, self.decimals))
     }
 }
 
@@ -141,9 +170,11 @@ pub fn fmt_pct(pct: f64) -> String {
     }
 }
 
-/// "(After: -0.17 -2.72%)"
-pub fn fmt_after(after: &AfterHours) -> String {
-    format!("(After: {} {})", fmt_change(after.change), fmt_pct(after.change_pct))
+/// "PM 339.46" or "AM 339.46": the marker and the extended price. The bar is
+/// 30 px tall and a block already holds four numbers, so the per cent stays in
+/// the tooltip and the detail card.
+pub fn fmt_after(after: &AfterHours, decimals: usize) -> String {
+    format!("{} {}", after.session.marker(), fmt_price(after.price, decimals))
 }
 
 pub fn fmt_price(price: f64, decimals: usize) -> String {

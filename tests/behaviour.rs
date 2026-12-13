@@ -19,27 +19,38 @@ mod model_tests {
     }
 
     #[test]
-    fn after_hours_string_matches_the_reference_bar() {
+    fn extended_prices_carry_an_am_or_pm_marker() {
         let after = AfterHours {
             price: 6.08,
             change: -0.17,
             change_pct: -2.72,
+            session: Session::Post,
         };
-        assert_eq!(fmt_after(&after), "(After: -0.17 -2.72%)");
+        assert_eq!(fmt_after(&after, 2), "PM 6.08");
 
         let up = AfterHours {
             price: 10.12,
             change: 0.12,
             change_pct: 1.02,
+            session: Session::Post,
         };
-        assert_eq!(fmt_after(&up), "(After: +0.12 +1.02%)");
+        assert_eq!(fmt_after(&up, 2), "PM 10.12");
+
+        let early = AfterHours {
+            price: 341.29,
+            change: 2.64,
+            change_pct: 0.78,
+            session: Session::Pre,
+        };
+        assert_eq!(fmt_after(&early, 2), "AM 341.29");
 
         let flat = AfterHours {
             price: 10.0,
             change: 0.0,
             change_pct: 0.0,
+            session: Session::Post,
         };
-        assert_eq!(fmt_after(&flat), "(After: 0.00 0.00%)");
+        assert_eq!(fmt_after(&flat, 2), "PM 10.00");
     }
 
     #[test]
@@ -113,7 +124,7 @@ mod config_tests {
 }
 
 mod yahoo_tests {
-    use tickerbar::model::MarketState;
+    use tickerbar::model::{MarketState, fmt_price};
     use tickerbar::yahoo::*;
 
     const AAPL: &str = include_str!("data/chart_aapl.json");
@@ -166,7 +177,9 @@ mod yahoo_tests {
         assert!((after.price - 5.905).abs() < 1e-9);
         assert!((after.change - -0.17).abs() < 1e-9);
         assert!((after.change_pct - -2.798).abs() < 0.01);
-        assert_eq!(quote.after_str().as_deref(), Some("(After: -0.17 -2.80%)"));
+        let text = quote.after_str().expect("after-hours text");
+        assert!(text.starts_with("PM "), "{text}");
+        assert!(text.contains(&fmt_price(5.905, quote.decimals)), "{text}");
         assert_eq!(quote.market_state, MarketState::After);
     }
 
@@ -527,6 +540,58 @@ mod live_data_tests {
     }
 }
 
+mod extended_hours_tests {
+    use tickerbar::model::{MarketState, Session};
+    use tickerbar::yahoo::parse_chart;
+
+    /// A real AAPL response with `includePrePost=true`: 231 pre-market bars,
+    /// 390 regular bars and 138 after-hours bars.
+    const AAPL: &str = include_str!("data/chart_aapl_prepost.json");
+
+    #[test]
+    fn the_after_hours_price_comes_from_the_post_bars() {
+        // 16:20 New York: the regular session is over, the post one is on.
+        let quote = parse_chart(AAPL, 1_797_030_000).expect("AAPL chart");
+        // The regular close stays as it is.
+        assert_eq!(quote.price, 338.65);
+        assert_eq!(quote.previous_close, 341.43);
+        let after = quote.after.as_ref().expect("an after-hours price");
+        assert_eq!(after.session, Session::Post);
+        assert!((after.price - 339.46).abs() < 0.02, "{}", after.price);
+        assert!((after.change - (339.46 - 338.65)).abs() < 0.02);
+        assert_eq!(quote.after_str().as_deref(), Some("PM 339.46"));
+    }
+
+    #[test]
+    fn the_sparkline_keeps_the_regular_session_only() {
+        let quote = parse_chart(AAPL, 1_797_030_000).expect("AAPL chart");
+        assert_eq!(quote.candles.len(), 390, "pre and post bars must not get in");
+    }
+
+    #[test]
+    fn the_extended_price_is_hidden_while_the_market_is_open() {
+        let mut quote = parse_chart(AAPL, 1_797_030_000).expect("AAPL chart");
+        quote.market_state = MarketState::Open;
+        assert!(quote.after.is_some());
+        assert_eq!(quote.after_str(), None);
+    }
+
+    #[test]
+    fn a_session_with_only_pre_bars_reports_am() {
+        // Two pre bars and two regular bars, no post bars.
+        let body = r#"{"chart":{"result":[{"meta":{"currency":"USD","symbol":"TEST","regularMarketPrice":100.0,
+            "chartPreviousClose":98.0,"regularMarketTime":1700000000,"priceHint":2,
+            "currentTradingPeriod":{"pre":{"start":90,"end":100},"regular":{"start":100,"end":200},"post":{"start":200,"end":300}}},
+            "timestamp":[95,99,100,150],
+            "indicators":{"quote":[{"open":[99.0,99.0,99.0,100.0],"close":[99.2,99.4,99.5,100.0]}]}}]}}"#;
+        let quote = parse_chart(body, 50).expect("chart");
+        let after = quote.after.as_ref().expect("a pre-market price");
+        assert_eq!(after.session, Session::Pre);
+        assert!((after.price - 99.4).abs() < 1e-9);
+        assert_eq!(quote.after_str().as_deref(), Some("AM 99.40"));
+    }
+}
+
 mod chart_tests {
     use tickerbar::yahoo::{chart_url, parse_chart};
 
@@ -549,7 +614,7 @@ mod chart_tests {
     fn tickers_with_a_suffix_or_a_futures_caret_are_encoded() {
         assert_eq!(
             chart_url("LLOY.L"),
-            "https://query1.finance.yahoo.com/v8/finance/chart/LLOY.L?interval=1m&range=1d"
+            "https://query1.finance.yahoo.com/v8/finance/chart/LLOY.L?interval=1m&range=1d&includePrePost=true"
         );
         // Yahoo takes the caret literally, so it is left as it is.
         assert!(chart_url("^FTSE").contains("^FTSE"));
@@ -583,5 +648,49 @@ mod config_monitor_tests {
         assert_eq!(cfg.place((1920.0, 1080.0)), (1840.0, 1050.0));
         cfg.position = Some((-40.0, -10.0));
         assert_eq!(cfg.place((1920.0, 1080.0)), (0.0, 0.0));
+    }
+
+    /// Two fake screens: a laptop panel and a wide one beside it.
+    const LAPTOP: ((f32, f32), f32) = ((1920.0, 1080.0), 1.0);
+    const WIDE: ((f32, f32), f32) = ((3440.0, 1440.0), 1.25);
+
+    fn key(monitor: ((f32, f32), f32)) -> String {
+        tickerbar::config::monitor_key(monitor.0, monitor.1)
+    }
+
+    #[test]
+    fn each_monitor_keeps_its_own_spot() {
+        let mut cfg = Config::default();
+        cfg.remember_position(&key(LAPTOP), (12.0, 0.0), LAPTOP.0);
+        cfg.remember_position(&key(WIDE), (2600.0, 200.0), WIDE.0);
+        assert_eq!(cfg.restore_position(&key(LAPTOP), LAPTOP.0), (12.0, 0.0));
+        assert_eq!(cfg.restore_position(&key(WIDE), WIDE.0), (2600.0, 200.0));
+        assert_eq!(cfg.positions.len(), 2);
+        // Two screens with the same size but a different scale are not the same.
+        assert_ne!(key(LAPTOP), tickerbar::config::monitor_key(LAPTOP.0, 1.5));
+        let back = Config::from_json(&cfg.to_json());
+        assert_eq!(back.restore_position(&key(WIDE), WIDE.0), (2600.0, 200.0));
+    }
+
+    #[test]
+    fn a_monitor_that_is_gone_falls_back_without_leaving_the_screen() {
+        let mut cfg = Config::default();
+        cfg.remember_position(&key(WIDE), (2600.0, 200.0), WIDE.0);
+        // The wide screen is unplugged; the laptop must still show the bar.
+        let laptop = cfg.restore_position(&key(LAPTOP), LAPTOP.0);
+        assert_eq!(laptop, (LAPTOP.0.0 - 80.0, 200.0));
+        assert!(laptop.0 <= LAPTOP.0.0 - 80.0 && laptop.1 <= LAPTOP.0.1 - 30.0);
+        // Nothing saved at all: the top-left corner.
+        let empty = Config::default();
+        assert_eq!(empty.restore_position(&key(LAPTOP), LAPTOP.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn an_older_config_moves_its_one_position_to_a_monitor_entry() {
+        let old = r#"{"position": [40, 10], "monitor": [2560, 1440]}"#;
+        let cfg = Config::from_json(old);
+        assert_eq!(cfg.positions.len(), 1);
+        assert_eq!(cfg.restore_position("2560x1440@1.00", (2560.0, 1440.0)), (40.0, 10.0));
+        assert_eq!(cfg.position, Some((40.0, 10.0)));
     }
 }

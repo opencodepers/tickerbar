@@ -1,6 +1,7 @@
 //! `%APPDATA%\Tickerbar\config.json`: the stock list and settings.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +46,10 @@ pub struct Config {
     /// Size of the monitor the bar sat on, so a restored position can be checked.
     #[serde(default)]
     pub monitor: Option<(f32, f32)>,
+    /// One position per monitor, keyed by size and scale (see [`monitor_key`]).
+    /// The two fields above stay for files written by older versions.
+    #[serde(default)]
+    pub positions: BTreeMap<String, (f32, f32)>,
 }
 
 impl Default for Config {
@@ -61,8 +66,26 @@ impl Default for Config {
             width_mode: WidthMode::Full,
             position: None,
             monitor: None,
+            positions: BTreeMap::new(),
         }
     }
+}
+
+/// Key for one monitor: its size in points and its scale, e.g. `1920x1080@1.00`.
+/// egui does not give a monitor name, so size and scale have to do.
+pub fn monitor_key(size: (f32, f32), scale: f32) -> String {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    format!("{:.0}x{:.0}@{scale:.2}", size.0, size.1)
+}
+
+/// Keep a position on the screen it belongs to.
+fn clamp_position(pos: (f32, f32), size: (f32, f32)) -> (f32, f32) {
+    let x = if pos.0.is_finite() { pos.0 } else { 0.0 };
+    let y = if pos.1.is_finite() { pos.1 } else { 0.0 };
+    (
+        x.clamp(0.0, (size.0 - 80.0).max(0.0)),
+        y.clamp(0.0, (size.1 - 30.0).max(0.0)),
+    )
 }
 
 pub const POLL_CHOICES: [u64; 5] = [1, 2, 5, 10, 30];
@@ -112,15 +135,41 @@ impl Config {
         {
             self.monitor = None;
         }
+        self.positions
+            .retain(|_, (x, y)| x.is_finite() && y.is_finite() && x.abs() < 100_000.0 && y.abs() < 100_000.0);
+        // A file from an older version has one position and the monitor it sat
+        // on. Keep it as that monitor's entry, so nothing is lost.
+        if self.positions.is_empty()
+            && let (Some(pos), Some(size)) = (self.position, self.monitor)
+        {
+            let key = monitor_key(size, 1.0);
+            self.positions.insert(key, pos);
+        }
+    }
+
+    /// Where the bar goes for this monitor: its own entry, or the last known
+    /// position clamped into this screen when that monitor is gone.
+    pub fn restore_position(&self, key: &str, size: (f32, f32)) -> (f32, f32) {
+        match self.positions.get(key) {
+            Some(pos) => clamp_position(*pos, size),
+            None => clamp_position(self.position.unwrap_or((0.0, 0.0)), size),
+        }
+    }
+
+    /// Remember where the bar is on this monitor.
+    pub fn remember_position(&mut self, key: &str, pos: (f32, f32), size: (f32, f32)) {
+        if !pos.0.is_finite() || !pos.1.is_finite() {
+            return;
+        }
+        self.positions.insert(key.to_string(), pos);
+        self.position = Some(pos);
+        self.monitor = Some(size);
     }
 
     /// Clamp a restored position into the current monitor, so a bar saved on a
     /// screen that is gone does not land off-screen.
     pub fn place(&self, monitor: (f32, f32)) -> (f32, f32) {
-        let (mut x, mut y) = self.position.unwrap_or((0.0, 0.0));
-        x = x.clamp(0.0, (monitor.0 - 80.0).max(0.0));
-        y = y.clamp(0.0, (monitor.1 - 30.0).max(0.0));
-        (x, y)
+        clamp_position(self.position.unwrap_or((0.0, 0.0)), monitor)
     }
 
     pub fn to_json(&self) -> String {

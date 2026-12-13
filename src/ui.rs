@@ -300,10 +300,13 @@ impl App {
         x += 12.0;
         let clock = format!("Local Time: {}", fmt_local_now());
         let (label, value) = clock.split_at("Local Time:".len());
+        let clock_w = Self::text_width(ui, &clock, theme::f_clock());
+        // Keep the clock clear of the theme and close glyphs when the blocks
+        // are wide, instead of letting it run under them.
+        let x = x.min(bar.right() - 62.0 - clock_w).max(bar.left() + 8.0);
         txt(&painter, x, cy, label, theme::f_clock(), p.faint);
         let label_w = Self::text_width(ui, label, theme::f_clock());
         txt(&painter, x + label_w, cy, value, theme::f_clock(), p.muted);
-        let clock_w = Self::text_width(ui, &clock, theme::f_clock());
         let content_right = x + clock_w;
         // Right cluster: theme toggle + close.
         let close_rect = Rect::from_min_size(pos2(bar.right() - 28.0, bar.top() + 6.0), vec2(18.0, 18.0));
@@ -406,21 +409,23 @@ impl App {
             txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
             y += 19.0;
         }
-        if let Some(after) = &q.after {
+        if let (Some(after), Some(text)) = (&q.after, q.after_str()) {
+            let colour = if after.change > 0.0 {
+                p.success
+            } else if after.change < 0.0 {
+                p.danger
+            } else {
+                p.muted
+            };
             txt(
                 &painter,
                 left,
-                y + 6.0,
-                crate::model::fmt_after(after),
+                y + 7.0,
+                after.session.label().to_uppercase(),
                 theme::f_label(),
-                if after.change > 0.0 {
-                    p.success
-                } else if after.change < 0.0 {
-                    p.danger
-                } else {
-                    p.muted
-                },
+                p.faint,
             );
+            txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
         }
     }
 
@@ -580,6 +585,27 @@ impl App {
             txt(&painter, left, y + 7.0, label.to_uppercase(), theme::f_label(), p.faint);
             txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
             y += 19.0;
+        }
+        if let (Some(after), Some(text)) = (
+            entry.quote.as_ref().and_then(|q| q.after.as_ref()),
+            entry.quote.as_ref().and_then(|q| q.after_str()),
+        ) {
+            let colour = if after.change > 0.0 {
+                p.success
+            } else if after.change < 0.0 {
+                p.danger
+            } else {
+                p.muted
+            };
+            txt(
+                &painter,
+                left,
+                y + 7.0,
+                after.session.label().to_uppercase(),
+                theme::f_label(),
+                p.faint,
+            );
+            txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
         }
         let (dot, text) = self.stream_line();
         painter.circle_filled(pos2(left + 3.0, y + 8.0), 3.0, dot);

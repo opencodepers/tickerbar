@@ -5,7 +5,7 @@
 //! the primary source. Nothing here invents values: a missing field is `None`
 //! or an error, never a zero.
 
-use crate::model::{AfterHours, MarketState, Quote};
+use crate::model::{AfterHours, MarketState, Quote, Session};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -24,8 +24,11 @@ pub fn agent() -> ureq::Agent {
         .build()
 }
 
+/// `includePrePost=true` makes Yahoo return the pre-market and after-hours
+/// bars as well as the regular ones, which is where the extended price comes
+/// from. Without it the response holds the regular session only.
 pub fn chart_url(symbol: &str) -> String {
-    format!("{CHART}/{}?interval=1m&range=1d", encode(symbol))
+    format!("{CHART}/{}?interval=1m&range=1d&includePrePost=true", encode(symbol))
 }
 
 pub fn batch_url(symbols: &[String]) -> String {
@@ -275,9 +278,17 @@ pub fn parse_chart(body: &str, now: i64) -> Result<Quote, String> {
             .and_then(Value::as_f64)
     };
 
-    // Sparkline: every close in the intraday series, in order.
-    let candles: Vec<f32> = (0..timestamps.len())
-        .filter_map(|i| at("close", i))
+    // Sparkline: the regular-session closes, in order. The extended-hours bars
+    // are left out so the line covers the trading day itself.
+    let regular_bounds = (regular_start, regular_end);
+    let candles: Vec<f32> = timestamps
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| match regular_bounds {
+            (Some(start), Some(end)) => **t >= start && **t < end,
+            _ => true,
+        })
+        .filter_map(|(i, _)| at("close", i))
         .map(|v| v as f32)
         .collect();
 
@@ -291,29 +302,53 @@ pub fn parse_chart(body: &str, now: i64) -> Result<Quote, String> {
         None => at("open", 0),
     };
 
-    // After-hours block: the last traded close inside the post session.
-    let after = match (regular_end, post_end) {
-        (Some(reg_end), Some(post_end)) => {
-            let mut last: Option<f64> = None;
-            for (index, ts) in timestamps.iter().enumerate() {
-                if *ts > reg_end && *ts <= post_end {
-                    if let Some(close) = at("close", index) {
-                        last = Some(close);
-                    }
-                }
+    // Extended session: the last close inside one of the extended windows.
+    // The last bar inside a window, with its timestamp. The closing bar of the
+    // regular session sits exactly on `regular_end`, so a post window starts
+    // strictly after it and a pre window ends strictly before `regular_start`.
+    let last_in = |from: Option<i64>, to: Option<i64>, after_end: bool| -> Option<(i64, f64)> {
+        let (from, to) = (from?, to?);
+        let mut last: Option<(i64, f64)> = None;
+        for (index, ts) in timestamps.iter().enumerate() {
+            let inside = if after_end {
+                *ts > from && *ts <= to
+            } else {
+                *ts >= from && *ts < to
+            };
+            if inside
+                && let Some(close) = at("close", index)
+                && close > 0.0
+            {
+                last = Some((*ts, close));
             }
-            last.filter(|p| *p > 0.0).map(|post_price| AfterHours {
-                price: post_price,
-                change: post_price - price,
-                change_pct: if price == 0.0 {
-                    0.0
-                } else {
-                    (post_price - price) / price * 100.0
-                },
-            })
         }
-        _ => None,
+        last
     };
+    let after = |post_price: f64, session: Session| AfterHours {
+        price: post_price,
+        change: post_price - price,
+        change_pct: if price == 0.0 {
+            0.0
+        } else {
+            (post_price - price) / price * 100.0
+        },
+        session,
+    };
+    // A day holds pre bars and post bars at once; the later one is the price
+    // that is current, so the newer window wins.
+    let pre = last_in(pre_start, regular_start, false);
+    let post = last_in(regular_end, post_end, true);
+    let extended = match (pre, post) {
+        (Some((pre_at, pre_price)), Some((post_at, post_price))) => Some(if post_at >= pre_at {
+            after(post_price, Session::Post)
+        } else {
+            after(pre_price, Session::Pre)
+        }),
+        (Some((_, price)), None) => Some(after(price, Session::Pre)),
+        (None, Some((_, price))) => Some(after(price, Session::Post)),
+        (None, None) => None,
+    };
+    let after = extended;
 
     let name = meta
         .get("longName")
@@ -387,6 +422,7 @@ pub fn parse_quote_batch(body: &str, now: i64) -> Result<Vec<Quote>, String> {
                 } else {
                     (post_price - price) / price * 100.0
                 },
+                session: Session::Post,
             });
         out.push(Quote {
             symbol: symbol.to_string(),

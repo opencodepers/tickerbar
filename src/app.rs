@@ -5,6 +5,7 @@ use crate::model::Quote;
 use crate::proto::Pricing;
 use crate::stream::{Stream, StreamEvent, StreamState};
 use crate::theme::{self, Palette};
+use crate::tray::{self, Tray};
 use crate::worker::Fetcher;
 use crate::yahoo::Hit;
 use eframe::egui::{self, Context, Vec2};
@@ -78,6 +79,11 @@ pub struct App {
     /// Set while Yahoo has asked us to slow down (HTTP 429).
     pub rate_limit_until: Option<f64>,
     pub rate_backoff: f64,
+    /// False until the bar has been put on the right monitor for this start.
+    placed: bool,
+    /// True while the tray keeps the bar hidden.
+    pub hidden: bool,
+    tray: Option<Tray>,
     fetch_seq: u64,
     fetch_pending: u64,
     fetcher: Fetcher,
@@ -90,7 +96,77 @@ impl App {
         let mut app = Self::with_config(Config::load());
         app.persist = true;
         app.ensure_stream();
+        // The notification-area icon: same picture as the window icon. A tray
+        // that cannot be made leaves the bar running without one.
+        if let Some((width, height, rgba)) = crate::icon::load() {
+            app.tray = Tray::new(&rgba, width, height);
+        }
         app
+    }
+
+    /// True when the bar owns a notification-area icon.
+    pub fn has_tray(&self) -> bool {
+        self.tray.is_some()
+    }
+
+    /// Run the menu action the user picked.
+    fn handle_tray(&mut self, ctx: &Context) {
+        let actions = self.tray.as_mut().map(Tray::poll).unwrap_or_default();
+        for action in actions {
+            match action {
+                tray::Action::ToggleShow => {
+                    self.hidden = !self.hidden;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!self.hidden));
+                }
+                tray::Action::Settings => {
+                    self.hidden = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    if !self.panel_open {
+                        self.toggle_panel(self.now);
+                    }
+                }
+                tray::Action::Reload => {
+                    self.last_attempt = None;
+                    self.need_fetch = true;
+                    self.ensure_stream();
+                    if let Some(stream) = &self.stream {
+                        stream.subscribe(&self.symbols());
+                    }
+                }
+                tray::Action::Quit => {
+                    self.save();
+                    // Drop the icon before the window goes, so nothing stays
+                    // behind in the notification area.
+                    if let Some(tray) = self.tray.take() {
+                        tray.remove();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Put the bar back on the monitor it was left on, once that monitor is
+    /// known. The window is created at the last position; this moves it only
+    /// when the saved spot for this screen is different.
+    fn place_once(&mut self, ctx: &Context) {
+        if self.placed || self.headless {
+            return;
+        }
+        let Some(size) = ctx.input(|i| i.viewport().monitor_size) else {
+            return;
+        };
+        let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
+        let key = crate::config::monitor_key((size.x, size.y), scale);
+        let want = self.cfg.restore_position(&key, (size.x, size.y));
+        if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+            let now = (rect.min.x.round(), rect.min.y.round());
+            if (now.0 - want.0).abs() > 2.0 || (now.1 - want.1).abs() > 2.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(want.0, want.1)));
+            }
+        }
+        self.placed = true;
     }
 
     pub fn with_config(cfg: Config) -> Self {
@@ -150,6 +226,9 @@ impl App {
             stream: None,
             rate_limit_until: None,
             rate_backoff: 0.0,
+            placed: false,
+            hidden: false,
+            tray: None,
             fetch_seq: 0,
             fetch_pending: 0,
             fetcher: Fetcher::spawn(),
@@ -576,6 +655,7 @@ impl App {
 
     fn tick(&mut self, ctx: &Context) {
         let now = self.now;
+        self.handle_tray(ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
             self.detail = None;
@@ -670,25 +750,18 @@ impl App {
         }
         let outer = ctx.input(|i| i.viewport().outer_rect);
         let monitor = ctx.input(|i| i.viewport().monitor_size);
-        if let Some(rect) = outer {
+        let scale = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
+        if let (Some(rect), Some(size)) = (outer, monitor)
+            && size.x > 0.0
+        {
             let pos = (rect.min.x.round(), rect.min.y.round());
             if !pos.0.is_finite() || !pos.1.is_finite() {
                 return;
             }
-            let stored = self.cfg.position.map(|(x, y)| (x.round(), y.round()));
+            let key = crate::config::monitor_key((size.x, size.y), scale);
+            let stored = self.cfg.positions.get(&key).map(|(x, y)| (x.round(), y.round()));
             if stored != Some(pos) {
-                self.cfg.position = Some(pos);
-                self.save_position = true;
-            }
-        }
-        // Remember the monitor too, so a position from another screen is clamped.
-        if let Some(size) = monitor
-            && size.x > 0.0
-        {
-            let stored = self.cfg.monitor.map(|(w, h)| (w.round(), h.round()));
-            let now_size = (size.x.round(), size.y.round());
-            if stored != Some(now_size) {
-                self.cfg.monitor = Some(now_size);
+                self.cfg.remember_position(&key, pos, (size.x, size.y));
                 self.save_position = true;
             }
         }
@@ -722,6 +795,7 @@ impl eframe::App for App {
         self.draw_ui(ui, &ctx);
         self.resize_window(&ctx);
         self.track_position(&ctx);
+        self.place_once(&ctx);
 
         let moving = self.panel_open && self.now - self.panel_opened_at < theme::DUR_2;
         let pulsing = self.pulse.values().any(|p| self.now - p.start < theme::DUR_2);
@@ -732,5 +806,12 @@ impl eframe::App for App {
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
+    }
+
+    /// Closing the window (or Quit) must leave no icon behind.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(tray) = self.tray.take() {
+            tray.remove();
+        }
     }
 }
