@@ -4630,6 +4630,56 @@ pub static SYMBOLS: &[SymbolMark] = &[
         kind: "crypto",
     },
     SymbolMark {
+        ticker: "BNB-USD",
+        name: "BNB US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "TON-USD",
+        name: "Toncoin US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "SUI-USD",
+        name: "Sui US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "TRX-USD",
+        name: "TRON US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "NEAR-USD",
+        name: "NEAR Protocol US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "APT-USD",
+        name: "Aptos US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "ARB-USD",
+        name: "Arbitrum US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "OP-USD",
+        name: "Optimism US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "INJ-USD",
+        name: "Injective US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "TIA-USD",
+        name: "Celestia US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
         ticker: "GBPEUR=X",
         name: "British Pound / Euro",
         kind: "fx",

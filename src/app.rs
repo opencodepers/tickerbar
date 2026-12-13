@@ -1,5 +1,6 @@
 //! Application state: config, quotes, fetches, window geometry.
 
+use crate::binance;
 use crate::config::{Config, Source, WidthMode};
 use crate::cw;
 use crate::cwlive;
@@ -19,9 +20,6 @@ pub const BAR_H: f32 = 30.0;
 pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
-pub const TOOLTIP_BASE_H: f32 = 180.0;
-pub const DETAIL_W: f32 = 328.0;
-pub const DETAIL_H: f32 = 316.0;
 
 pub struct Pulse {
     pub start: f64,
@@ -132,6 +130,12 @@ pub struct App {
     pub cw_columns: cwlive::Columns,
     /// The last socket line, already redacted.
     pub cw_note: Option<String>,
+    /// The one Binance socket, for every coin in the bar.
+    pub binance_socket: Option<binance::Socket>,
+    /// What the coin socket is doing.
+    pub binance_live: binance::State,
+    /// The pairs the socket was built for, so a symbol change restarts it.
+    binance_pairs: Vec<String>,
     cw_seq: u64,
     cw_pending: u64,
     /// Rects of the panel controls, filled while the panel is drawn.
@@ -163,11 +167,9 @@ pub struct App {
     pub requested_size: Vec2,
     pub headless: bool,
     pub render_panel: bool,
-    pub force_hover: Option<usize>,
     pub persist: bool,
-    /// The block whose detail card is open.
-    pub detail: Option<usize>,
-    pub detail_rects: Vec<egui::Rect>,
+    /// The block a click picked. It is only a highlight: no popup opens.
+    pub selected: Option<usize>,
     /// Live socket state and how many ticks it has delivered.
     pub stream_state: StreamState,
     pub stream_ticks: u64,
@@ -321,6 +323,9 @@ impl App {
             cw_live: cwlive::State::Off,
             cw_columns: cwlive::Columns::default(),
             cw_note: None,
+            binance_socket: None,
+            binance_live: binance::State::Off,
+            binance_pairs: Vec::new(),
             cw_seq: 0,
             cw_pending: 0,
             panel_w: PANEL_W,
@@ -344,10 +349,8 @@ impl App {
             requested_size: Vec2::new(0.0, BAR_H),
             headless: false,
             render_panel: false,
-            force_hover: None,
             persist: false,
-            detail: None,
-            detail_rects: Vec::new(),
+            selected: None,
             stream_state: StreamState::Off {
                 reason: "not started".to_string(),
             },
@@ -403,6 +406,65 @@ impl App {
             &self.cfg.cw_key,
             &self.cfg.cw_config,
         ));
+    }
+
+    /// One Binance socket for every coin in the bar. A changed coin list
+    /// drops the old socket first.
+    pub fn ensure_binance_socket(&mut self) {
+        let pairs = binance::pairs_for(&self.symbols());
+        if pairs != self.binance_pairs {
+            self.binance_socket = None;
+            self.binance_live = binance::State::Off;
+            self.binance_pairs = pairs.clone();
+        }
+        if self.headless || !self.persist || pairs.is_empty() || self.binance_socket.is_some() {
+            return;
+        }
+        self.binance_live = binance::State::Connecting;
+        self.binance_socket = Some(binance::Socket::connect(pairs));
+    }
+
+    /// Drain the coin socket. True when anything arrived.
+    pub fn ingest_binance(&mut self, now: f64, now_unix: i64) -> bool {
+        let mut events = Vec::new();
+        if let Some(socket) = &self.binance_socket {
+            while let Ok(event) = socket.events.try_recv() {
+                events.push(event);
+            }
+        }
+        let changed = !events.is_empty();
+        for event in events {
+            match event {
+                binance::Event::State(state) => self.binance_live = state,
+                binance::Event::Tick(tick) => self.apply_binance_tick(&tick, now, now_unix),
+            }
+        }
+        changed
+    }
+
+    /// One miniTicker event into the bar: price, change and per cent.
+    pub fn apply_binance_tick(&mut self, tick: &binance::StreamTick, now: f64, now_unix: i64) {
+        let Some(symbol) = binance::coin(&tick.pair) else {
+            return;
+        };
+        let tick = Pricing {
+            symbol: symbol.to_string(),
+            price: tick.price,
+            time_ms: now_unix.saturating_mul(1000),
+            currency: "USD".to_string(),
+            exchange: "Binance".to_string(),
+            hours_code: None,
+            kind_code: None,
+            change: Some(tick.change),
+            change_pct: Some(tick.pct),
+            day_high: None,
+            day_low: None,
+            volume: None,
+            last_size: None,
+            price_hint: None,
+            short_name: None,
+        };
+        self.apply_tick(tick, now);
     }
 
     /// Drop the socket, so a saved change starts a fresh subscription.
@@ -936,8 +998,8 @@ impl App {
                 self.cfg.stocks.remove(index);
             }
             self.confirm_remove = None;
-            if self.detail == Some(index) {
-                self.detail = None;
+            if self.selected == Some(index) {
+                self.selected = None;
             }
             self.resubscribe();
             self.save();
@@ -959,20 +1021,12 @@ impl App {
         if index < self.cfg.stocks.len() && target < self.cfg.stocks.len() {
             self.cfg.stocks.swap(index, target);
         }
-        if self.detail == Some(index) {
-            self.detail = Some(target);
-        } else if self.detail == Some(target) {
-            self.detail = Some(index);
+        if self.selected == Some(index) {
+            self.selected = Some(target);
+        } else if self.selected == Some(target) {
+            self.selected = Some(index);
         }
         self.save();
-    }
-
-    /// Open the detail card for a block, or close it on a second click.
-    pub fn toggle_detail(&mut self, index: usize) {
-        self.detail = if self.detail == Some(index) { None } else { Some(index) };
-        if self.detail.is_some() {
-            self.close_panel();
-        }
     }
 
     /// How long to wait before the next poll, including any 429 backoff.
@@ -1015,6 +1069,7 @@ impl App {
                 Source::ChartsWatcher => Feed::ChartsWatcher,
             },
             base: cw::BASE.to_string(),
+            binance: binance::API.to_string(),
             user: self.cfg.cw_user.clone(),
             key: self.cfg.cw_key.clone(),
             config: self.cfg.cw_config.clone(),
@@ -1082,6 +1137,7 @@ impl App {
             FeedCfg {
                 feed: Feed::ChartsWatcher,
                 base: cw::BASE.to_string(),
+                binance: binance::API.to_string(),
                 user: self.cw_user.trim().to_string(),
                 key: self.cw_key.trim().to_string(),
                 config: self.cw_config.trim().to_string(),
@@ -1107,18 +1163,6 @@ impl App {
             }
         }
     }
-    /// Tooltip height: the fixed rows, plus one line when after-hours data exists.
-    pub fn tooltip_height(&self) -> f32 {
-        let spare = self.force_hover.or(self.hover).unwrap_or(0);
-        let has_after = self
-            .entries
-            .get(spare)
-            .and_then(|e| e.quote.as_ref())
-            .map(|q| q.after.is_some() && self.cfg.show_after_hours)
-            .unwrap_or(false);
-        TOOLTIP_BASE_H + if has_after { 19.0 } else { 0.0 }
-    }
-
     pub fn panel_height(&self) -> f32 {
         let note = self.search_note().is_some();
         crate::ui::panel_height_for(
@@ -1144,7 +1188,7 @@ impl App {
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
-            self.detail = None;
+            self.selected = None;
             self.add_text.clear();
             self.search_hits.clear();
             self.local_hits.clear();
@@ -1187,14 +1231,16 @@ impl App {
         }
         self.ingest(now, self.now_unix);
         self.ensure_cw_socket();
-        if self.ingest_cw(now, self.now_unix) {
+        self.ensure_binance_socket();
+        let live = self.ingest_cw(now, self.now_unix);
+        if self.ingest_binance(now, self.now_unix) || live {
             ctx.request_repaint();
         }
     }
 
     /// Typing a symbol on the bar opens the panel with the field ready.
     fn keyboard_entry(&mut self, ctx: &Context) {
-        if self.headless || self.panel_open || self.detail.is_some() || ctx.egui_wants_keyboard_input() {
+        if self.headless || self.panel_open || ctx.egui_wants_keyboard_input() {
             return;
         }
         let typed = ctx.input(|i| {
@@ -1216,11 +1262,6 @@ impl App {
         self.add_text = clean.to_uppercase();
         self.search_query.clear();
         self.search_due = None;
-    }
-
-    /// Height of the detail card plus its gap under the bar.
-    pub fn detail_height(&self) -> f32 {
-        DETAIL_H
     }
 
     /// Height of the bar: one row, or two when the Full strip wrapped.
@@ -1245,13 +1286,11 @@ impl App {
         } else {
             bar_w
         };
+        // The window is the bar, or the bar and its settings panel: nothing
+        // else may grow it, so no click lands on another app.
         let bar_h = self.bar_height();
         let want_h = if self.panel_open {
             bar_h + PANEL_GAP + self.panel_height()
-        } else if self.detail.is_some() {
-            bar_h + PANEL_GAP + self.detail_height()
-        } else if self.hover.is_some() {
-            bar_h + self.tooltip_height() + 8.0
         } else {
             bar_h
         };
@@ -1354,9 +1393,6 @@ impl App {
             self.paste_pending = Some(text);
         }
         self.bar(ui, ctx);
-        if let Some(index) = self.detail {
-            self.detail_card(ui, ctx, index);
-        }
         if self.panel_open || self.render_panel {
             self.panel(ui, ctx);
         }

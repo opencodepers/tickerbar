@@ -86,6 +86,56 @@ pub const TABLE: &[Candidate] = &[
         kind: "crypto",
     },
     Candidate {
+        symbol: "BNB-USD",
+        name: "BNB USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "TON-USD",
+        name: "Toncoin USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "SUI-USD",
+        name: "Sui USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "TRX-USD",
+        name: "TRON USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "NEAR-USD",
+        name: "NEAR Protocol USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "APT-USD",
+        name: "Aptos USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "ARB-USD",
+        name: "Arbitrum USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "OP-USD",
+        name: "Optimism USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "INJ-USD",
+        name: "Injective USD",
+        kind: "crypto",
+    },
+    Candidate {
+        symbol: "TIA-USD",
+        name: "Celestia USD",
+        kind: "crypto",
+    },
+    Candidate {
         symbol: "LLOY.L",
         name: "Lloyds Banking Group plc",
         kind: "equity",

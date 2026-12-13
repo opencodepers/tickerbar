@@ -73,6 +73,7 @@ fn feed(base: &str) -> FeedCfg {
     FeedCfg {
         feed: Feed::ChartsWatcher,
         base: base.to_string(),
+        binance: tickerbar::binance::API.to_string(),
         user: USER.to_string(),
         key: KEY.to_string(),
         config: "abc".to_string(),

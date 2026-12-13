@@ -4,6 +4,7 @@
 pub use eframe::egui;
 
 pub mod app;
+pub mod binance;
 pub mod config;
 pub mod cw;
 pub mod cwlive;

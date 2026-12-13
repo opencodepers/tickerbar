@@ -1,8 +1,8 @@
-//! Drawing for the bar, the panel and the tooltip, using Meridian tokens.
+//! Drawing for the bar, the strip and the panel, using Meridian tokens.
 
-use crate::app::{App, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
+use crate::app::{App, Entry, PANEL_GAP, PANEL_X};
 use crate::config::{POLL_CHOICES, Source, WidthMode};
-use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
+use crate::model::{fmt_local, fmt_local_now, fmt_local_time};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -38,12 +38,14 @@ const LABEL_W: f32 = 58.0;
 const TOKEN_ACTIONS_W: f32 = 100.0;
 /// The hint and the value in a text field.
 const FIELD_TEXT: f32 = 14.0;
+/// The Crypto line in the Data block.
+const CRYPTO_H: f32 = 18.0;
 
 /// One source of truth for the panel's height, used by the window and the renderer.
 /// Height of the Data block: label, Source, User ID, API key, Chart list,
 /// the buttons, and the fallback line when there is one.
 pub(crate) fn data_height(chartswatcher: bool, line: bool) -> f32 {
-    let mut height = SETTINGS_GAP + SETTING_ROW_H + GREY_H;
+    let mut height = SETTINGS_GAP + SETTING_ROW_H + GREY_H + CRYPTO_H;
     if chartswatcher {
         height += SETTING_ROW_H + GREY_H; // user id, its grey line
         height += SETTING_ROW_H + GREY_H; // api key, its grey line
@@ -118,6 +120,27 @@ fn stroke(width: f32, color: Color32) -> Stroke {
 }
 
 impl App {
+    /// The footer's stream line: a dot and one short sentence.
+    fn stream_line(&self) -> (Color32, String) {
+        let p = self.palette;
+        if self.stream_state.is_live() {
+            let last = match &self.stream_last {
+                Some((symbol, time)) => format!(" · last {symbol} {}", fmt_local_time(*time)),
+                None => " · no tick yet".to_string(),
+            };
+            (p.success, format!("Stream live · {} ticks{last}", self.stream_ticks))
+        } else {
+            (
+                p.danger,
+                format!(
+                    "Stream {} · polling every {} s",
+                    self.stream_state.label(),
+                    self.cfg.poll_secs
+                ),
+            )
+        }
+    }
+
     fn quote_color(&self, entry: &Entry) -> Color32 {
         let p = self.palette;
         match (&entry.quote, self.is_stale(entry)) {
@@ -301,7 +324,7 @@ impl App {
         }
         // Blocks, clipped to the strip: nothing reaches the clock.
         self.block_rects.clear();
-        let mut detail_pick: Option<usize> = None;
+        let mut picked: Option<usize> = None;
         let strip_clip = Rect::from_min_size(
             pos2(strip.area.left(), bar.top()),
             vec2(strip.area.width(), strip.height()),
@@ -316,71 +339,95 @@ impl App {
             }
             if hover.clicked() {
                 child_click = true;
-                detail_pick = Some(index);
+                picked = Some(index);
             }
-            let card_open = self.panel_open || self.detail.is_some();
-            if hover.hovered() && !card_open {
+            if self.selected == Some(index) {
+                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_3);
+            }
+            if hover.hovered() {
                 self.hover = Some(index);
+                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if hover.hovered() && card_open {
-                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
-            }
+            // Each piece is measured before it is drawn: a block that is
+            // narrower than its content shows a prefix with an ellipsis, and
+            // the trailing pieces are left out instead of drawn on top.
+            let limit = block.right() - 3.0;
+            let full = block.width() >= piece.width - 0.5;
             let mut tx = block.left();
-            txt(&strip_painter, tx, cy, &piece.symbol, theme::f_symbol(), p.text);
-            tx += Self::text_width(ui, &piece.symbol, theme::f_symbol()) + gap;
+            let sym_w = Self::text_width(ui, &piece.symbol, theme::f_symbol());
+            let symbol = if tx + sym_w <= limit {
+                piece.symbol.clone()
+            } else {
+                truncate(ui, &piece.symbol, theme::f_symbol(), limit - tx).to_string()
+            };
+            txt(&strip_painter, tx, cy, &symbol, theme::f_symbol(), p.text);
+            tx += sym_w + gap;
             let price_w = Self::text_width(ui, &piece.price, theme::f_price());
+            let price = if tx + price_w <= limit {
+                piece.price.clone()
+            } else {
+                truncate(ui, &piece.price, theme::f_price(), limit - tx).to_string()
+            };
             txt(
                 &strip_painter,
                 tx,
                 cy + 0.5,
-                &piece.price,
+                &price,
                 theme::f_price(),
                 if piece.has_quote { piece.colour } else { p.danger },
             );
             tx += price_w;
             if !piece.change.is_empty() {
-                tx += gap;
-                txt(
-                    &strip_painter,
-                    tx,
-                    cy + 0.5,
-                    &piece.change,
-                    theme::f_change(),
-                    piece.colour,
-                );
-                tx += Self::text_width(ui, &piece.change, theme::f_change()) + 5.0;
-                txt(
-                    &strip_painter,
-                    tx,
-                    cy + 0.5,
-                    &piece.pct,
-                    theme::f_change(),
-                    piece.colour,
-                );
-                tx += Self::text_width(ui, &piece.pct, theme::f_change());
+                let change_w = Self::text_width(ui, &piece.change, theme::f_change());
+                let pct_w = Self::text_width(ui, &piece.pct, theme::f_change());
+                if tx + gap + change_w + 5.0 + pct_w <= limit {
+                    tx += gap;
+                    txt(
+                        &strip_painter,
+                        tx,
+                        cy + 0.5,
+                        &piece.change,
+                        theme::f_change(),
+                        piece.colour,
+                    );
+                    tx += change_w + 5.0;
+                    txt(
+                        &strip_painter,
+                        tx,
+                        cy + 0.5,
+                        &piece.pct,
+                        theme::f_change(),
+                        piece.colour,
+                    );
+                    tx += pct_w;
+                }
             }
             if let Some(after) = &piece.after {
-                txt(
-                    &strip_painter,
-                    tx + 6.0,
-                    cy + 0.5,
-                    after,
-                    theme::f_after(),
-                    piece.colour,
-                );
+                let after_w = Self::text_width(ui, after, theme::f_after());
+                if tx + 6.0 + after_w <= limit {
+                    txt(
+                        &strip_painter,
+                        tx + 6.0,
+                        cy + 0.5,
+                        after,
+                        theme::f_after(),
+                        piece.colour,
+                    );
+                }
             }
-            if piece.candles.len() >= 2 {
+            if full && piece.candles.len() >= 2 {
                 let spark = Rect::from_min_size(pos2(block.right() - 22.0 - SPARK_W, cy - 6.0), vec2(SPARK_W, 12.0));
                 sparkline(&strip_painter, spark, &piece.candles, piece.colour, 1.1);
             }
-            if piece.stale && piece.has_quote {
+            if full && piece.stale && piece.has_quote {
                 painter.circle_filled(pos2(block.right() - 10.0, cy), 2.0, p.muted);
             }
             self.block_rects.push(block);
         }
-        if let Some(index) = detail_pick {
-            self.toggle_detail(index);
+        // A click on a block only selects it: no popup, no second window.
+        if let Some(index) = picked {
+            self.selected = Some(index);
         }
         // Divider, refresh and the clock's own slot, measured from its text.
         Self::paint_divider(&painter, strip.divider_x, bar.center().y, p.line_strong);
@@ -409,17 +456,41 @@ impl App {
             self.need_fetch = true;
         }
         let (label, value) = clock_text.split_at("Local Time:".len());
-        let value_w = Self::text_width(ui, value, theme::f_clock());
         let clock_right = strip.clock.right();
-        txt_r(&painter, clock_right, bar.center().y, value, theme::f_clock(), p.muted);
-        txt_r(
-            &painter,
-            clock_right - value_w,
-            bar.center().y,
-            label,
-            theme::f_clock(),
-            p.faint,
-        );
+        // The clock is clipped to its own slot: a narrow bar cuts the text,
+        // it never spills over the strip. A slot too narrow for the label
+        // keeps the time only.
+        let clock_painter = painter.with_clip_rect(strip.clock);
+        let full_w = Self::text_width(ui, &clock_text, theme::f_clock());
+        if full_w > strip.clock.width() - 6.0 {
+            let short = truncate(ui, value, theme::f_clock(), strip.clock.width() - 6.0);
+            txt_r(
+                &clock_painter,
+                clock_right,
+                bar.center().y,
+                short,
+                theme::f_clock(),
+                p.muted,
+            );
+        } else {
+            let value_w = Self::text_width(ui, value, theme::f_clock());
+            txt_r(
+                &clock_painter,
+                clock_right,
+                bar.center().y,
+                value,
+                theme::f_clock(),
+                p.muted,
+            );
+            txt_r(
+                &clock_painter,
+                clock_right - value_w,
+                bar.center().y,
+                label,
+                theme::f_clock(),
+                p.faint,
+            );
+        }
         // Right cluster: theme toggle + close.
         let close_rect = Rect::from_min_size(pos2(bar.right() - 28.0, bar.center().y - 9.0), vec2(18.0, 18.0));
         let close = ui.interact(close_rect, ui.scope_id().with("bar-close"), Sense::click());
@@ -459,304 +530,6 @@ impl App {
             + crate::strip::RIGHT_W
             + 12.0;
         self.bar_width = content_w.max(260.0);
-        if self.force_hover.is_some() {
-            self.hover = self.force_hover;
-        }
-        if let Some(index) = self.hover
-            && index < self.entries.len()
-            && !self.panel_open
-            && self.detail.is_none()
-        {
-            self.tooltip(ui, index);
-        }
-    }
-
-    // ------------------------------------------------------------ tooltip ----
-
-    fn tooltip(&mut self, ui: &mut Ui, index: usize) {
-        let p = self.palette;
-        let entry = &self.entries[index];
-        let Some(q) = &entry.quote else {
-            return;
-        };
-        let full = ui.max_rect();
-        let width = 272.0;
-        let block_x = self
-            .block_rects
-            .get(index)
-            .map(|r| r.left())
-            .unwrap_or(full.left() + 60.0);
-        let x = block_x.min(full.right() - width - 6.0).max(full.left() + 6.0);
-        let rect = Rect::from_min_size(pos2(x, self.bar_height() + 4.0), vec2(width, self.tooltip_height()));
-        let painter = ui.painter().with_clip_rect(full);
-        shadow(&painter, rect, p, self.cfg.theme);
-        painter.rect_filled(rect, corner(R_MD), p.surface_2);
-        painter.rect_stroke(rect, corner(R_MD), stroke(1.0, p.line), StrokeKind::Inside);
-        let left = rect.left() + PAD;
-        let right = rect.right() - PAD;
-        let mut y = rect.top() + 12.0;
-        let name = truncate(ui, &q.name, theme::f_text(12.5), width - PAD * 2.0);
-        txt(&painter, left, y + 7.0, name, theme::f_text(12.5), p.text);
-        y += 18.0;
-        let sub = format!("{}  ·  {}", q.exchange, q.market_state.label().to_uppercase());
-        txt(&painter, left, y + 5.0, sub, theme::f_label(), p.faint);
-        y += 16.0;
-        painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(right - left, 1.0)), 0.0, p.line);
-        y += 8.0;
-        let rows: [(&str, String); 6] = [
-            (
-                "Day range",
-                match (q.day_low, q.day_high) {
-                    (Some(low), Some(high)) => format!(
-                        "{} – {}",
-                        crate::model::fmt_price(low, q.decimals),
-                        crate::model::fmt_price(high, q.decimals)
-                    ),
-                    _ => "—".to_string(),
-                },
-            ),
-            ("Previous close", crate::model::fmt_price(q.previous_close, q.decimals)),
-            (
-                "Open",
-                q.open
-                    .map(|v| crate::model::fmt_price(v, q.decimals))
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
-            ("Volume", q.volume.map(fmt_volume).unwrap_or_else(|| "—".to_string())),
-            ("Market", q.market_state.label().to_string()),
-            ("Last quote", fmt_local(q.quote_time)),
-        ];
-        for (label, value) in rows {
-            txt(&painter, left, y + 7.0, label.to_uppercase(), theme::f_label(), p.faint);
-            txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
-            y += 19.0;
-        }
-        if let (Some(after), Some(text)) = (&q.after, q.after_str()) {
-            let colour = if after.change > 0.0 {
-                p.success
-            } else if after.change < 0.0 {
-                p.danger
-            } else {
-                p.muted
-            };
-            txt(
-                &painter,
-                left,
-                y + 7.0,
-                after.session.label().to_uppercase(),
-                theme::f_label(),
-                p.faint,
-            );
-            txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
-        }
-    }
-
-    // --------------------------------------------------------- detail card ----
-
-    /// A larger card for one stock: the sparkline, day range, open, volume and
-    /// previous close. Opened by clicking a block, closed by Esc or another click.
-    pub(crate) fn detail_card(&mut self, ui: &mut Ui, _ctx: &egui::Context, index: usize) {
-        let p = self.palette;
-        let Some(entry) = self.entries.get(index) else {
-            return;
-        };
-        let full = ui.max_rect();
-        let block_x = self
-            .block_rects
-            .get(index)
-            .map(|r| r.left())
-            .unwrap_or(full.left() + 60.0);
-        let x = block_x.min(full.right() - DETAIL_W - 6.0).max(full.left() + 6.0);
-        let rect = Rect::from_min_size(
-            pos2(x, self.bar_height() + PANEL_GAP),
-            vec2(DETAIL_W, self.detail_height()),
-        );
-        let frame = ui.painter().with_clip_rect(full);
-        shadow(&frame, rect, p, self.cfg.theme);
-        frame.rect_filled(rect, corner(R_LG), p.surface_2);
-        frame.rect_stroke(rect, corner(R_LG), stroke(1.0, p.line), StrokeKind::Inside);
-        let painter = ui.painter().with_clip_rect(rect.shrink(1.5));
-        // Clicks on the card itself must not fall through to the bar.
-        let _ = ui.interact(rect, ui.scope_id().with("detail-bg"), Sense::click());
-        let left = rect.left() + PAD;
-        let right = rect.right() - PAD;
-        let colour = self.quote_color(entry);
-        let mut y = rect.top() + 14.0;
-        txt(&painter, left, y, &entry.symbol, theme::f_text(13.0), p.text);
-        txt_r(
-            &painter,
-            right,
-            y,
-            entry
-                .quote
-                .as_ref()
-                .map(|q| q.market_state.label().to_uppercase())
-                .unwrap_or_default(),
-            theme::f_label(),
-            p.faint,
-        );
-        y += 17.0;
-        let name = truncate(ui, &entry.name, theme::f_text(11.0), right - left);
-        txt(&painter, left, y, name, theme::f_text(11.0), p.muted);
-        y += 24.0;
-        let (price, change, pct, currency, exchange, quote_time) = match &entry.quote {
-            Some(q) => (
-                q.price_str(),
-                q.change_str(),
-                q.pct_str(),
-                q.currency.clone(),
-                q.exchange.clone(),
-                fmt_local(q.quote_time),
-            ),
-            None => (
-                "fetch failed".to_string(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                "—".to_string(),
-            ),
-        };
-        txt(
-            &painter,
-            left,
-            y,
-            &price,
-            theme::f_mono(23.0),
-            if entry.quote.is_some() { colour } else { p.danger },
-        );
-        if !currency.is_empty() {
-            let price_w = Self::text_width(ui, &price, theme::f_mono(23.0));
-            txt(
-                &painter,
-                left + price_w + 6.0,
-                y + 4.0,
-                &currency,
-                theme::f_label(),
-                p.faint,
-            );
-        }
-        if !change.is_empty() {
-            let text = format!("{change}  {pct}");
-            txt_r(&painter, right, y + 1.0, text, theme::f_mono(12.5), colour);
-        }
-        y += 26.0;
-        let spark = Rect::from_min_size(pos2(left, y), vec2(right - left, 62.0));
-        match entry.quote.as_ref().map(|q| q.candles.as_slice()) {
-            Some(candles) if candles.len() >= 2 => sparkline(&painter, spark, candles, colour, 1.4),
-            _ => txt(
-                &painter,
-                left,
-                spark.center().y,
-                "No intraday candle data yet",
-                theme::f_label(),
-                p.faint,
-            ),
-        }
-        y = spark.bottom() + 12.0;
-        painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(right - left, 1.0)), 0.0, p.line);
-        y += 8.0;
-        let rows: [(&str, String); 6] = [
-            (
-                "Day range",
-                match entry.quote.as_ref() {
-                    Some(q) => match (q.day_low, q.day_high) {
-                        (Some(low), Some(high)) => format!(
-                            "{} – {}",
-                            crate::model::fmt_price(low, q.decimals),
-                            crate::model::fmt_price(high, q.decimals)
-                        ),
-                        _ => "—".to_string(),
-                    },
-                    None => "—".to_string(),
-                },
-            ),
-            (
-                "Open",
-                entry
-                    .quote
-                    .as_ref()
-                    .and_then(|q| q.open.map(|v| crate::model::fmt_price(v, q.decimals)))
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
-            (
-                "Previous close",
-                entry
-                    .quote
-                    .as_ref()
-                    .map(|q| crate::model::fmt_price(q.previous_close, q.decimals))
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
-            (
-                "Volume",
-                entry
-                    .quote
-                    .as_ref()
-                    .and_then(|q| q.volume)
-                    .map(fmt_volume)
-                    .unwrap_or_else(|| "—".to_string()),
-            ),
-            (
-                "Exchange",
-                if exchange.is_empty() {
-                    "—".to_string()
-                } else {
-                    exchange
-                },
-            ),
-            ("Last quote", quote_time),
-        ];
-        for (label, value) in rows {
-            txt(&painter, left, y + 7.0, label.to_uppercase(), theme::f_label(), p.faint);
-            txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
-            y += 19.0;
-        }
-        if let (Some(after), Some(text)) = (
-            entry.quote.as_ref().and_then(|q| q.after.as_ref()),
-            entry.quote.as_ref().and_then(|q| q.after_str()),
-        ) {
-            let colour = if after.change > 0.0 {
-                p.success
-            } else if after.change < 0.0 {
-                p.danger
-            } else {
-                p.muted
-            };
-            txt(
-                &painter,
-                left,
-                y + 7.0,
-                after.session.label().to_uppercase(),
-                theme::f_label(),
-                p.faint,
-            );
-            txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
-        }
-        let (dot, text) = self.stream_line();
-        painter.circle_filled(pos2(left + 3.0, y + 8.0), 3.0, dot);
-        let line = truncate(ui, &text, theme::f_mono(10.0), right - left - 12.0);
-        txt(&painter, left + 12.0, y + 8.0, line, theme::f_mono(10.0), p.muted);
-    }
-
-    /// One line that says whether ticks arrive, and when the last one came.
-    fn stream_line(&self) -> (Color32, String) {
-        let p = self.palette;
-        if self.stream_state.is_live() {
-            let last = match &self.stream_last {
-                Some((symbol, time)) => format!(" · last {symbol} {}", fmt_local_time(*time)),
-                None => " · no tick yet".to_string(),
-            };
-            (p.success, format!("Stream live · {} ticks{last}", self.stream_ticks))
-        } else {
-            (
-                p.danger,
-                format!(
-                    "Stream {} · polling every {} s",
-                    self.stream_state.label(),
-                    self.cfg.poll_secs
-                ),
-            )
-        }
     }
 
     // -------------------------------------------------------------- panel ----
@@ -773,9 +546,11 @@ impl App {
         let p = self.palette.faded(eased);
         let full = ui.max_rect();
         let bar = Rect::from_min_size(full.min, vec2(full.width(), self.bar_height()));
+        // A narrow window gets a narrow panel, never one cut at the right edge.
+        let panel_w = self.panel_w.min(full.width() - PANEL_X * 2.0).max(240.0);
         let panel = Rect::from_min_size(
             pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
-            vec2(self.panel_w, height),
+            vec2(panel_w, height),
         );
         let frame = ui.painter().with_clip_rect(full);
         shadow(&frame, panel, p, self.cfg.theme);
@@ -1180,6 +955,18 @@ impl App {
         let hint = truncate(ui, hint, theme::f_text(11.0), right - left);
         txt(&painter, left, y + GREY_H / 2.0, hint, theme::f_text(11.0), p.faint);
         y += GREY_H;
+        // Crypto: one Binance socket holds every coin in the bar.
+        let coin_word = self.binance_live.word();
+        txt(&painter, left, y + CRYPTO_H / 2.0, "Crypto", theme::f_label(), p.faint);
+        txt(
+            &painter,
+            left + LABEL_W,
+            y + CRYPTO_H / 2.0,
+            coin_word,
+            theme::f_mono(10.0),
+            if self.binance_live.is_live() { p.muted } else { p.faint },
+        );
+        y += CRYPTO_H;
         if self.cfg.source == Source::ChartsWatcher {
             // User ID: plain text, as the account page shows it.
             txt(&painter, left, y + 14.0, "User ID", theme::f_text(11.5), p.muted);
@@ -1270,7 +1057,7 @@ impl App {
             let save_rect = Rect::from_min_size(pos2(right - 60.0, y + 2.0), vec2(60.0, 22.0));
             if let Some(line) = self.cw_test.clone() {
                 let colour = if self.cw_err.is_some() { p.danger } else { p.faint };
-                let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
+                let line = truncate(ui, &line, theme::f_mono(9.5), right - 140.0 - left);
                 txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
             }
             let tested = small_button(ui, &painter, test_rect, "Test", p);

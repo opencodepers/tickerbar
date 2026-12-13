@@ -132,7 +132,7 @@ def tidy(name):
 
 def kind(name, symbol):
     text = name.lower()
-    if symbol in {"BTC-USD", "ETH-USD", "SOL-USD", "DOGE-USD"}:
+    if symbol.endswith("-USD"):
         return "crypto"
     if symbol.startswith("^"):
         return "index"

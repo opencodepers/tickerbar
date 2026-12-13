@@ -4,7 +4,7 @@
 //! as a Windows GUI program and has no console to print to.
 
 use std::time::{Duration, Instant};
-use tickerbar::app::{App, DETAIL_H, PANEL_GAP, PANEL_W};
+use tickerbar::app::{App, PANEL_GAP, PANEL_W};
 use tickerbar::config::{Config, Source, Theme};
 use tickerbar::model::{Quote, fmt_local, fmt_local_time, fmt_price, fmt_volume};
 use tickerbar::stream::{Stream, StreamEvent};
@@ -56,10 +56,10 @@ fn main() {
             let mut path: Option<String> = None;
             let mut panel = false;
             let mut light = false;
-            let mut tooltip = false;
-            let mut detail = false;
             let mut debug = false;
             let mut width = PANEL_W;
+            let mut canvas = 1440.0f32;
+            let mut stocks: Option<Vec<String>> = None;
             let mut skip = false;
             let mut size = None;
             for arg in &args[1..] {
@@ -68,19 +68,34 @@ fn main() {
                     continue;
                 }
                 match arg.as_str() {
-                    "--width" | "--panel-width" => skip = true,
+                    "--width" | "--panel-width" | "--canvas" | "--symbols" => skip = true,
                     "--panel" => panel = true,
                     "--light" => light = true,
-                    "--tooltip" => tooltip = true,
-                    "--detail" => detail = true,
                     "--debug-input" => debug = true,
                     other => path = Some(other.to_string()),
                 }
             }
             let mut iter = args.iter();
             while let Some(arg) = iter.next() {
-                if arg == "--width" || arg == "--panel-width" {
-                    size = iter.next().and_then(|value| value.parse::<f32>().ok());
+                match arg.as_str() {
+                    "--width" | "--panel-width" => {
+                        size = iter.next().and_then(|value| value.parse::<f32>().ok());
+                    }
+                    "--canvas" => {
+                        canvas = iter
+                            .next()
+                            .and_then(|value| value.parse::<f32>().ok())
+                            .unwrap_or(1440.0);
+                    }
+                    "--symbols" => {
+                        stocks = iter.next().map(|list| {
+                            list.split(',')
+                                .map(|symbol| symbol.trim().to_uppercase())
+                                .filter(|symbol| !symbol.is_empty())
+                                .collect()
+                        });
+                    }
+                    _ => {}
                 }
             }
             if let Some(size) = size {
@@ -88,11 +103,11 @@ fn main() {
             }
             let Some(path) = path else {
                 eprintln!(
-                    "usage: tb-cli --render-shot out.png [--panel] [--light] [--tooltip] [--detail] [--debug-input] [--width N]"
+                    "usage: tb-cli --render-shot out.png [--panel] [--light] [--debug-input] [--width N] [--canvas N] [--symbols A,B]"
                 );
                 std::process::exit(2);
             };
-            std::process::exit(render_shot(&path, panel, light, tooltip, detail, debug, width));
+            std::process::exit(render_shot(&path, panel, light, debug, width, canvas, stocks));
         }
         "-h" | "--help" => usage(),
         other => {
@@ -110,7 +125,8 @@ fn usage() {
     println!("  tb-cli --search TEXT            run the panel's search and print the rows");
     println!("  tb-cli --cw-symbols             check the user id and key: print the symbol list");
     println!("  tb-cli --cw-toplist ID          print one saved chart-list answer once");
-    println!("  tb-cli --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip, --detail)");
+    println!("  tb-cli --render-shot FILE.png   draw the bar to a PNG (add --panel, --light)");
+    println!("     --canvas 900 --symbols AAPL,MSFT draw the bar at that width with these symbols");
     println!("The bar itself is tickerbar.exe, or `cargo run --bin tickerbar`.");
 }
 
@@ -324,10 +340,24 @@ fn stream_check(symbols: Vec<String>, secs: f64) -> i32 {
     if ticks > 0 { 0 } else { 2 }
 }
 
-fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool, debug: bool, panel_w: f32) -> i32 {
+fn render_shot(
+    path: &str,
+    panel: bool,
+    light: bool,
+    debug: bool,
+    panel_w: f32,
+    canvas: f32,
+    stocks: Option<Vec<String>>,
+) -> i32 {
     let mut cfg = Config::load();
     if light {
         cfg.theme = Theme::Light;
+    }
+    if let Some(stocks) = stocks {
+        cfg.stocks = stocks
+            .into_iter()
+            .map(|symbol| tickerbar::config::StockCfg::new(symbol, String::new()))
+            .collect();
     }
     let mut app = App::with_config(cfg);
 
@@ -378,24 +408,14 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
         std::thread::sleep(Duration::from_millis(100));
     }
     app.headless = true;
-    if tooltip {
-        app.force_hover = Some(0);
-    }
-    if detail {
-        app.detail = Some(0);
-    }
+    // A Full strip may wrap when it is drawn, so ask for its rows first.
+    let _ = shot::bar_rows(&mut app, canvas);
     let height = if panel {
         app.bar_height() + PANEL_GAP + app.panel_height() + 10.0
-    } else if detail {
-        app.bar_height() + PANEL_GAP + DETAIL_H + 10.0
-    } else if tooltip {
-        app.bar_height() + app.tooltip_height() + 8.0
     } else {
         app.bar_height()
     };
-    // The canvas is the bar's normal width; the panel keeps the width asked for.
-    let width = 1440.0;
-    match shot::render_png(&mut app, std::path::Path::new(path), width, height) {
+    match shot::render_png(&mut app, std::path::Path::new(path), canvas, height) {
         Ok(()) => {
             println!("wrote {path}");
             0

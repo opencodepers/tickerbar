@@ -1,5 +1,6 @@
 //! Background workers: one HTTP client per thread, never the UI thread.
 
+use crate::binance;
 use crate::cw::{self, CwRow};
 use crate::model::Quote;
 use crate::yahoo::{self, Hit};
@@ -10,6 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 pub enum Feed {
     Yahoo,
     ChartsWatcher,
+    Binance,
 }
 
 impl Feed {
@@ -18,6 +20,7 @@ impl Feed {
         match self {
             Feed::Yahoo => "Yahoo",
             Feed::ChartsWatcher => "CW",
+            Feed::Binance => "BIN",
         }
     }
 }
@@ -28,6 +31,7 @@ impl Feed {
 pub struct FeedCfg {
     pub feed: Feed,
     pub base: String,
+    pub binance: String,
     pub user: String,
     pub key: String,
     pub config: String,
@@ -38,6 +42,7 @@ impl Default for FeedCfg {
         Self {
             feed: Feed::Yahoo,
             base: cw::BASE.to_string(),
+            binance: binance::API.to_string(),
             user: String::new(),
             key: String::new(),
             config: String::new(),
@@ -60,7 +65,7 @@ pub struct QuoteResult {
     pub symbol: String,
     pub result: Result<Quote, String>,
     pub feed: Feed,
-    /// Set when ChartsWatcher was tried and Yahoo answered instead.
+    /// Set when one feed was tried and another answered instead.
     pub fallback: Option<String>,
 }
 
@@ -90,8 +95,21 @@ fn yahoo_row(symbol: &str, result: Result<Quote, String>, fallback: Option<Strin
     }
 }
 
-/// Every symbol in one batch. ChartsWatcher is read once per batch, as one
-/// toplist; a symbol with no row, or a row with no price, waits for Yahoo.
+/// A ChartsWatcher row as a result. A row with no usable change is a plain
+/// error, and the caller asks Yahoo.
+fn cw_row(symbol: &str, row: &CwRow, now: i64) -> Result<QuoteResult, String> {
+    let quote = cw::quote_from_row(row, now)?;
+    Ok(QuoteResult {
+        symbol: symbol.to_string(),
+        result: Ok(quote),
+        feed: Feed::ChartsWatcher,
+        fallback: None,
+    })
+}
+
+/// Every symbol in one batch. A coin asks Binance first (one REST call for all
+/// of them), then Yahoo, then ChartsWatcher. A share keeps the old order:
+/// ChartsWatcher when it is set up, else Yahoo.
 pub fn fetch_batch(agent: &ureq::Agent, cfg: &FeedCfg, symbols: &[String], now: i64) -> Vec<QuoteResult> {
     fetch_batch_with(agent, cfg, symbols, now, |agent, symbol, now| {
         yahoo::fetch_quote(agent, symbol, now)
@@ -109,37 +127,60 @@ pub fn fetch_batch_with<F>(
 where
     F: Fn(&ureq::Agent, &str, i64) -> Result<Quote, String>,
 {
-    if !cfg.uses_cw() {
-        return symbols
-            .iter()
-            .map(|symbol| yahoo_row(symbol, yahoo(agent, symbol, now), None))
-            .collect();
-    }
-    match cw::fetch_toplist(agent, &cfg.base, &cfg.user, &cfg.key, &cfg.config) {
-        Ok(rows) => symbols
-            .iter()
-            .map(|symbol| match row_for(&rows, symbol) {
-                Some(row) => match cw::quote_from_row(row, now) {
-                    Ok(quote) => QuoteResult {
+    let toplist = if cfg.uses_cw() {
+        Some(cw::fetch_toplist(agent, &cfg.base, &cfg.user, &cfg.key, &cfg.config))
+    } else {
+        None
+    };
+    let pairs = binance::pairs_for(symbols);
+    let coins = if pairs.is_empty() {
+        Vec::new()
+    } else {
+        binance::fetch_tickers(agent, &cfg.binance, &pairs).unwrap_or_default()
+    };
+
+    symbols
+        .iter()
+        .map(|symbol| {
+            if let Some(pair) = binance::pair(symbol) {
+                if let Some(coin) = coins.iter().find(|coin| coin.pair == pair)
+                    && let Some(quote) = coin.quote(now)
+                {
+                    return QuoteResult {
                         symbol: symbol.clone(),
                         result: Ok(quote),
-                        feed: Feed::ChartsWatcher,
+                        feed: Feed::Binance,
                         fallback: None,
+                    };
+                }
+                // No Binance answer: Yahoo, and ChartsWatcher last.
+                return match yahoo(agent, symbol, now) {
+                    Ok(quote) => yahoo_row(symbol, Ok(quote), Some(format!("Binance had nothing for {symbol}."))),
+                    Err(err) => match &toplist {
+                        Some(Ok(rows)) => row_for(rows, symbol)
+                            .and_then(|row| cw_row(symbol, row, now).ok())
+                            .unwrap_or_else(|| yahoo_row(symbol, Err(err), None)),
+                        _ => yahoo_row(symbol, Err(err), None),
                     },
-                    Err(err) => yahoo_row(symbol, yahoo(agent, symbol, now), Some(err)),
+                };
+            }
+            match &toplist {
+                Some(Ok(rows)) => match row_for(rows, symbol) {
+                    Some(row) => match cw_row(symbol, row, now) {
+                        Ok(result) => result,
+                        Err(err) => yahoo_row(symbol, yahoo(agent, symbol, now), Some(err)),
+                    },
+                    None => yahoo_row(
+                        symbol,
+                        yahoo(agent, symbol, now),
+                        Some(format!("ChartsWatcher has no row for {symbol}.")),
+                    ),
                 },
-                None => yahoo_row(
-                    symbol,
-                    yahoo(agent, symbol, now),
-                    Some(format!("ChartsWatcher has no row for {symbol}.")),
-                ),
-            })
-            .collect(),
-        Err(err) => symbols
-            .iter()
-            .map(|symbol| yahoo_row(symbol, yahoo(agent, symbol, now), Some(err.clone())))
-            .collect(),
-    }
+                Some(Err(err)) => yahoo_row(symbol, yahoo(agent, symbol, now), Some(err.clone())),
+                None => yahoo_row(symbol, yahoo(agent, symbol, now), None),
+            }
+        })
+        .collect()
 }
 
 fn row_for<'a>(rows: &'a [CwRow], symbol: &str) -> Option<&'a CwRow> {

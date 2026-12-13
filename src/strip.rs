@@ -17,6 +17,8 @@ pub const CLOCK_PAD: f32 = 12.0;
 pub const DIVIDER_PAD: f32 = 12.0;
 /// How far the Fit strip moves each second.
 pub const SCROLL_SPEED: f32 = 18.0;
+/// The strip keeps at least this much room; the clock text is cut instead.
+pub const MIN_STRIP: f32 = 150.0;
 
 /// One layout of the strip for one width and one mode.
 #[derive(Clone, Debug)]
@@ -55,8 +57,15 @@ impl Strip {
 /// bar's left, right and top matter: the height follows from the rows.
 pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock_w: f32, scroll: f32) -> Strip {
     let clock_right = bar.right() - RIGHT_W;
-    let clock_x = (clock_right - CLOCK_PAD - clock_w).max(bar.left() + 24.0).round();
-    let clock = Rect::from_min_size(pos2(clock_x, bar.top()), vec2((clock_right - clock_x).max(0.0), ROW_H));
+    let clock_x = (clock_right - CLOCK_PAD - clock_w)
+        .max(strip_left + MIN_STRIP)
+        .max(bar.left() + 24.0)
+        .round();
+    // The clock slot spans every row, so a two-row bar never cuts the text.
+    let clock = Rect::from_min_size(
+        pos2(clock_x, bar.top()),
+        vec2((clock_right - clock_x).max(0.0), bar.height().max(ROW_H)),
+    );
     let refresh_x = (clock_x - CLOCK_PAD - 18.0).max(bar.left() + 12.0);
     let refresh = Rect::from_min_size(pos2(refresh_x, bar.top() + 6.0), vec2(18.0, 18.0));
     let divider_x = (refresh_x - CLOCK_PAD).round();

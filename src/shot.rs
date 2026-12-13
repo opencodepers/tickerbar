@@ -15,6 +15,23 @@ struct Tex {
     px: Vec<Color32>,
 }
 
+/// Draw one offscreen frame to learn how many rows the strip needs at this
+/// width, so a bar render is never cut in half.
+pub fn bar_rows(app: &mut App, width: f32) -> usize {
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 160.0))),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        let ctx = ui.ctx().clone();
+        app.draw_ui(ui, &ctx);
+    });
+    out.textures_delta.clear();
+    app.bar_rows
+}
+
 /// Render three frames (so fonts and the panel's animation settle) and write
 /// the last one to `path`, on a neutral backdrop.
 pub fn render_png(app: &mut App, path: &Path, width: f32, height: f32) -> Result<(), String> {
