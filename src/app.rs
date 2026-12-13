@@ -1505,6 +1505,11 @@ impl App {
             }
         }
     }
+    /// Minimum width the panel needs so no label is clipped.
+    pub fn panel_min_width(&self) -> f32 {
+        320.0
+    }
+
     pub fn panel_height(&self) -> f32 {
         let note = self.search_note().is_some();
         crate::ui::panel_height_for(
