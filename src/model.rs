@@ -81,6 +81,9 @@ pub struct Quote {
     /// How many decimals Yahoo suggests for this symbol.
     pub decimals: usize,
     pub after: Option<AfterHours>,
+    /// Intraday closes for the sparkline, oldest first. Empty when the stream
+    /// or a fallback supplied the price but no candles.
+    pub candles: Vec<f32>,
 }
 
 impl Quote {
@@ -172,4 +175,13 @@ pub fn fmt_local(ts: i64) -> String {
 
 pub fn fmt_local_now() -> String {
     chrono::Local::now().format("%d/%m/%Y %H:%M:%S").to_string()
+}
+
+/// Clock time only, HH:MM:SS, in local time.
+pub fn fmt_local_time(ts: i64) -> String {
+    use chrono::{Local, TimeZone};
+    match Local.timestamp_opt(ts, 0).single() {
+        Some(t) => t.format("%H:%M:%S").to_string(),
+        None => "--:--:--".to_string(),
+    }
 }

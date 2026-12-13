@@ -1,9 +1,10 @@
 //! Tickerbar: a thin always-on-top strip with live stock prices.
 
-use std::time::Instant;
-use tickerbar::app::{App, BAR_H, PANEL_GAP};
-use tickerbar::config::Config;
-use tickerbar::model::{Quote, fmt_local, fmt_price, fmt_volume};
+use std::time::{Duration, Instant};
+use tickerbar::app::{App, BAR_H, DETAIL_H, PANEL_GAP};
+use tickerbar::config::{Config, Theme};
+use tickerbar::model::{Quote, fmt_local, fmt_local_time, fmt_price, fmt_volume};
+use tickerbar::stream::{Stream, StreamEvent};
 use tickerbar::{shot, yahoo};
 
 fn main() {
@@ -17,16 +18,31 @@ fn main() {
                 };
                 std::process::exit(check(symbol));
             }
+            "--stream" => {
+                let Some(list) = args.get(1) else {
+                    eprintln!("usage: tickerbar --stream SYMBOL[,SYMBOL] [SECONDS]");
+                    std::process::exit(2);
+                };
+                let symbols: Vec<String> = list
+                    .split(',')
+                    .map(|s| s.trim().to_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let secs = args.get(2).and_then(|s| s.parse::<f64>().ok()).unwrap_or(30.0);
+                std::process::exit(stream_check(symbols, secs));
+            }
             "--render-shot" => {
                 let mut path: Option<String> = None;
                 let mut panel = false;
                 let mut light = false;
                 let mut tooltip = false;
+                let mut detail = false;
                 for arg in &args[1..] {
                     match arg.as_str() {
                         "--panel" => panel = true,
                         "--light" => light = true,
                         "--tooltip" => tooltip = true,
+                        "--detail" => detail = true,
                         other => path = Some(other.to_string()),
                     }
                 }
@@ -34,7 +50,7 @@ fn main() {
                     eprintln!("usage: tickerbar --render-shot out.png [--panel] [--light]");
                     std::process::exit(2);
                 };
-                std::process::exit(render_shot(&path, panel, light, tooltip));
+                std::process::exit(render_shot(&path, panel, light, tooltip, detail));
             }
             "-h" | "--help" => usage(),
             other => {
@@ -52,7 +68,8 @@ fn usage() {
     println!("Tickerbar");
     println!("  tickerbar                          show the bar");
     println!("  tickerbar --check SYMBOL           fetch one symbol and print what parsed");
-    println!("  tickerbar --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip)");
+    println!("  tickerbar --stream SYMBOLS [SECS]  listen for live ticks and print each one");
+    println!("  tickerbar --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip, --detail)");
 }
 
 fn run_window() {
@@ -68,7 +85,9 @@ fn run_window() {
         .with_transparent(true)
         .with_taskbar(false)
         .with_always_on_top();
-    if let Some((x, y)) = cfg.position {
+    if cfg.position.is_some() {
+        // A position saved on another screen is clamped into the stored one.
+        let (x, y) = cfg.place(cfg.monitor.unwrap_or((1920.0, 1080.0)));
         viewport = viewport.with_position(eframe::egui::pos2(x, y));
     }
     let options = eframe::NativeOptions {
@@ -122,19 +141,76 @@ fn print_quote(q: &Quote) {
         ("market", q.market_state.label().to_string()),
         ("quote time", fmt_local(q.quote_time)),
         ("after-hours", q.after_str().unwrap_or_else(|| "none".to_string())),
+        ("sparkline", format!("{} intraday closes", q.candles.len())),
     ];
     for (label, value) in rows {
         println!("{label:<13} {value}");
     }
 }
 
-fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool) -> i32 {
+/// Listen to the live socket and print each tick, with the time it arrived.
+fn stream_check(symbols: Vec<String>, secs: f64) -> i32 {
+    if symbols.is_empty() {
+        eprintln!("no symbols given");
+        return 2;
+    }
+    println!("stream {} for {:?}, {secs} s", tickerbar::stream::URL, symbols);
+    let stream = Stream::spawn(symbols.clone());
+    let start = Instant::now();
+    let mut ticks = 0usize;
+    let mut last_state = String::new();
+    let mut reason = String::new();
+    while start.elapsed().as_secs_f64() < secs {
+        match stream.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(StreamEvent::State(state)) => {
+                let label = state.label();
+                if label != last_state {
+                    println!("[{:7.1}s] stream {label}", start.elapsed().as_secs_f64());
+                    last_state = label.clone();
+                    reason = label;
+                }
+            }
+            Ok(StreamEvent::Tick(tick)) => {
+                ticks += 1;
+                let digits = if tick.price >= 1.0 { 2 } else { 6 };
+                let high = tick
+                    .day_high
+                    .map(|v| fmt_price(v, digits))
+                    .unwrap_or_else(|| "—".into());
+                let low = tick.day_low.map(|v| fmt_price(v, digits)).unwrap_or_else(|| "—".into());
+                let volume = tick.volume.map(fmt_volume).unwrap_or_else(|| "—".into());
+                println!(
+                    "[{:7.1}s] {:<9} {} {}  {} {}  day {}–{}  vol {}  frame {}",
+                    start.elapsed().as_secs_f64(),
+                    tick.symbol,
+                    fmt_price(tick.price, digits),
+                    tick.currency,
+                    tick.change
+                        .map(tickerbar::model::fmt_change)
+                        .unwrap_or_else(|| "—".into()),
+                    tick.change_pct
+                        .map(tickerbar::model::fmt_pct)
+                        .unwrap_or_else(|| "—".into()),
+                    low,
+                    high,
+                    volume,
+                    fmt_local_time(tick.time_secs()),
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => break,
+        }
+    }
+    println!("{ticks} ticks from {} in {secs} s ({reason})", symbols.join(","));
+    if ticks > 0 { 0 } else { 2 }
+}
+
+fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool) -> i32 {
     let mut cfg = Config::load();
     if light {
-        cfg.theme = tickerbar::config::Theme::Light;
+        cfg.theme = Theme::Light;
     }
     let mut app = App::with_config(cfg);
-    app.headless = true;
 
     // Real quotes, fetched now. If the network fails the bar shows that.
     let agent = yahoo::agent();
@@ -153,11 +229,27 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool) -> i32 {
         }
     }
 
+    // Let the real socket connect, so the screenshot shows the true stream state.
+    app.ensure_stream();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        app.ingest_stream(0.0);
+        if app.stream_state.is_live() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    app.headless = true;
     if tooltip {
         app.force_hover = Some(0);
     }
+    if detail {
+        app.detail = Some(0);
+    }
     let height = if panel {
         BAR_H + PANEL_GAP + app.panel_height() + 10.0
+    } else if detail {
+        BAR_H + PANEL_GAP + DETAIL_H + 10.0
     } else if tooltip {
         BAR_H + app.tooltip_height() + 8.0
     } else {

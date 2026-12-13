@@ -2,6 +2,8 @@
 
 use crate::config::{Config, WidthMode};
 use crate::model::Quote;
+use crate::proto::Pricing;
+use crate::stream::{Stream, StreamEvent, StreamState};
 use crate::theme::{self, Palette};
 use crate::worker::Fetcher;
 use crate::yahoo::Hit;
@@ -15,6 +17,8 @@ pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
 pub const TOOLTIP_BASE_H: f32 = 180.0;
+pub const DETAIL_W: f32 = 328.0;
+pub const DETAIL_H: f32 = 316.0;
 
 pub struct Pulse {
     pub start: f64,
@@ -63,6 +67,17 @@ pub struct App {
     pub render_panel: bool,
     pub force_hover: Option<usize>,
     pub persist: bool,
+    /// The block whose detail card is open.
+    pub detail: Option<usize>,
+    pub detail_rects: Vec<egui::Rect>,
+    /// Live socket state and how many ticks it has delivered.
+    pub stream_state: StreamState,
+    pub stream_ticks: u64,
+    pub stream_last: Option<(String, i64)>,
+    pub stream: Option<Stream>,
+    /// Set while Yahoo has asked us to slow down (HTTP 429).
+    pub rate_limit_until: Option<f64>,
+    pub rate_backoff: f64,
     fetch_seq: u64,
     fetch_pending: u64,
     fetcher: Fetcher,
@@ -74,6 +89,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         let mut app = Self::with_config(Config::load());
         app.persist = true;
+        app.ensure_stream();
         app
     }
 
@@ -124,10 +140,34 @@ impl App {
             render_panel: false,
             force_hover: None,
             persist: false,
+            detail: None,
+            detail_rects: Vec::new(),
+            stream_state: StreamState::Off {
+                reason: "not started".to_string(),
+            },
+            stream_ticks: 0,
+            stream_last: None,
+            stream: None,
+            rate_limit_until: None,
+            rate_backoff: 0.0,
             fetch_seq: 0,
             fetch_pending: 0,
             fetcher: Fetcher::spawn(),
             save_position: false,
+        }
+    }
+
+    /// Start the live socket once, with the current symbols.
+    pub fn ensure_stream(&mut self) {
+        if self.stream.is_some() || self.headless || self.entries.is_empty() {
+            return;
+        }
+        self.stream = Some(Stream::spawn(self.symbols()));
+    }
+
+    fn resubscribe(&self) {
+        if let Some(stream) = &self.stream {
+            stream.subscribe(&self.symbols());
         }
     }
 
@@ -193,6 +233,97 @@ impl App {
         self.fetching = true;
         self.need_fetch = false;
         self.last_attempt = Some(now);
+    }
+
+    /// Fold one live tick into the matching row. The tick carries its own
+    /// change, so a price that arrives before the first poll still has a
+    /// previous close (price minus change) instead of a made-up one.
+    pub fn apply_tick(&mut self, tick: Pricing, now: f64) {
+        let symbol = tick.symbol.clone();
+        let changed = match self.entries.iter().find(|e| e.symbol == symbol) {
+            Some(entry) => entry.quote.as_ref().map(|q| (q.price - tick.price).abs() > 1e-9),
+            None => return,
+        };
+        if changed == Some(true) {
+            self.pulse.insert(symbol.clone(), Pulse { start: now });
+        }
+        let previous = tick.previous_close();
+        let Some(entry) = self.entries.iter_mut().find(|e| e.symbol == symbol) else {
+            return;
+        };
+        match &mut entry.quote {
+            Some(quote) => {
+                quote.price = tick.price;
+                if let Some(previous) = previous {
+                    quote.previous_close = previous;
+                }
+                if let Some(high) = tick.day_high {
+                    quote.day_high = Some(high);
+                }
+                if let Some(low) = tick.day_low {
+                    quote.day_low = Some(low);
+                }
+                if let Some(volume) = tick.volume {
+                    quote.volume = Some(volume);
+                }
+                if !tick.currency.is_empty() {
+                    quote.currency = tick.currency.clone();
+                }
+                if tick.time_secs() > quote.quote_time {
+                    quote.quote_time = tick.time_secs();
+                }
+            }
+            slot => {
+                *slot = Some(Quote {
+                    symbol: symbol.clone(),
+                    name: if entry.name.is_empty() {
+                        tick.short_name.clone().unwrap_or_else(|| tick.symbol.clone())
+                    } else {
+                        entry.name.clone()
+                    },
+                    exchange: tick.exchange.clone(),
+                    currency: tick.currency.clone(),
+                    price: tick.price,
+                    previous_close: previous.unwrap_or(tick.price),
+                    open: None,
+                    day_low: tick.day_low,
+                    day_high: tick.day_high,
+                    volume: tick.volume,
+                    market_state: crate::model::MarketState::Open,
+                    quote_time: tick.time_secs(),
+                    decimals: 2,
+                    after: None,
+                    candles: Vec::new(),
+                });
+            }
+        }
+        entry.error = None;
+        entry.last_ok = Some(Instant::now());
+        entry.last_ok_unix = Some(tick.time_secs());
+        self.stream_ticks += 1;
+        self.stream_last = Some((symbol, tick.time_secs()));
+        self.last_ok_at = Some(now);
+        self.last_ok_unix = Some(chrono::Local::now().timestamp());
+    }
+
+    /// Drain the socket's events: state changes and ticks.
+    pub fn ingest_stream(&mut self, now: f64) {
+        let mut events = Vec::new();
+        if let Some(stream) = &self.stream {
+            while let Ok(event) = stream.events.try_recv() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            match event {
+                StreamEvent::State(state) => {
+                    if state != self.stream_state {
+                        self.stream_state = state;
+                    }
+                }
+                StreamEvent::Tick(tick) => self.apply_tick(tick, now),
+            }
+        }
     }
 
     /// Take fetch and search results from the worker threads.
@@ -263,6 +394,14 @@ impl App {
         if any_ok {
             self.last_ok_at = Some(now);
             self.last_ok_unix = Some(chrono::Local::now().timestamp());
+            self.rate_backoff = 0.0;
+            self.rate_limit_until = None;
+        }
+        if let Some(error) = &first_error
+            && crate::yahoo::is_rate_limited(error)
+        {
+            self.rate_backoff = crate::yahoo::next_backoff(self.rate_backoff);
+            self.rate_limit_until = Some(now + self.rate_backoff);
         }
         self.status = first_error;
         if self.status.is_none() {
@@ -297,15 +436,20 @@ impl App {
     }
 
     pub fn add_hit(&mut self, hit: &Hit) {
-        let symbol = hit.symbol.to_uppercase();
-        if self.entries.iter().any(|e| e.symbol == symbol) {
+        self.add_symbol(hit.symbol.clone(), hit.name.clone());
+    }
+
+    /// Add a symbol typed by hand. The name stays empty until a fetch fills it.
+    pub fn add_symbol(&mut self, symbol: String, name: String) {
+        let symbol = symbol.trim().to_uppercase();
+        if symbol.is_empty() || self.entries.iter().any(|e| e.symbol == symbol) {
             self.add_text.clear();
             self.search_hits.clear();
             return;
         }
         self.entries.push(Entry {
             symbol: symbol.clone(),
-            name: hit.name.clone(),
+            name,
             quote: None,
             error: None,
             last_ok: None,
@@ -313,14 +457,25 @@ impl App {
         });
         self.cfg
             .stocks
-            .push(crate::config::StockCfg::new(symbol, hit.name.clone()));
+            .push(crate::config::StockCfg::new(symbol, String::new()));
         self.add_text.clear();
         self.search_hits.clear();
         self.search_err = None;
         self.search_for.clear();
         self.focus_add = true;
         self.need_fetch = true;
+        self.resubscribe();
         self.save();
+    }
+
+    /// A typed symbol: letters, digits and the punctuation Yahoo tickers use.
+    pub fn looks_like_symbol(text: &str) -> bool {
+        let text = text.trim();
+        !text.is_empty()
+            && text.len() <= 12
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '^' | '='))
     }
 
     pub fn remove(&mut self, index: usize) {
@@ -330,6 +485,10 @@ impl App {
                 self.cfg.stocks.remove(index);
             }
             self.confirm_remove = None;
+            if self.detail == Some(index) {
+                self.detail = None;
+            }
+            self.resubscribe();
             self.save();
         }
     }
@@ -349,7 +508,29 @@ impl App {
         if index < self.cfg.stocks.len() && target < self.cfg.stocks.len() {
             self.cfg.stocks.swap(index, target);
         }
+        if self.detail == Some(index) {
+            self.detail = Some(target);
+        } else if self.detail == Some(target) {
+            self.detail = Some(index);
+        }
         self.save();
+    }
+
+    /// Open the detail card for a block, or close it on a second click.
+    pub fn toggle_detail(&mut self, index: usize) {
+        self.detail = if self.detail == Some(index) { None } else { Some(index) };
+        if self.detail.is_some() {
+            self.close_panel();
+        }
+    }
+
+    /// How long to wait before the next poll, including any 429 backoff.
+    pub fn poll_wait(&self) -> f64 {
+        let poll = self.effective_poll();
+        match self.rate_limit_until {
+            Some(until) => (until - self.now).max(poll),
+            None => poll,
+        }
     }
 
     pub fn set_poll(&mut self, secs: u64) {
@@ -395,17 +576,19 @@ impl App {
 
     fn tick(&mut self, ctx: &Context) {
         let now = self.now;
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.panel_open {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
+            self.detail = None;
         }
-        let poll = self.effective_poll();
+        self.keyboard_entry(ctx);
         let due = match self.last_attempt {
-            Some(at) => now - at >= poll,
+            Some(at) => now - at >= self.poll_wait(),
             None => true,
         };
         if (self.need_fetch || due) && !self.fetching {
             self.trigger_fetch(now);
         }
+        self.ingest_stream(now);
         self.schedule_search(now);
         self.run_due_search(now);
         if let Some((_, at)) = self.confirm_remove
@@ -414,6 +597,38 @@ impl App {
             self.confirm_remove = None;
         }
         self.ingest(now, self.now_unix);
+    }
+
+    /// Typing a symbol on the bar opens the panel with the field ready.
+    fn keyboard_entry(&mut self, ctx: &Context) {
+        if self.headless || self.panel_open || self.detail.is_some() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let typed = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        let Some(text) = typed else {
+            return;
+        };
+        let clean: String = text.chars().filter(|c| c.is_ascii_graphic()).collect();
+        if clean.is_empty() {
+            return;
+        }
+        self.panel_open = true;
+        self.panel_opened_at = self.now;
+        self.focus_add = true;
+        self.add_text = clean.to_uppercase();
+        self.search_for.clear();
+        self.search_hits.clear();
+        self.search_due = Some(self.now + 0.25);
+    }
+
+    /// Height of the detail card plus its gap under the bar.
+    pub fn detail_height(&self) -> f32 {
+        DETAIL_H
     }
 
     fn resize_window(&mut self, ctx: &Context) {
@@ -435,6 +650,8 @@ impl App {
         };
         let want_h = if self.panel_open {
             BAR_H + PANEL_GAP + self.panel_height()
+        } else if self.detail.is_some() {
+            BAR_H + PANEL_GAP + self.detail_height()
         } else if self.hover.is_some() {
             BAR_H + self.tooltip_height() + 8.0
         } else {
@@ -452,6 +669,7 @@ impl App {
             return;
         }
         let outer = ctx.input(|i| i.viewport().outer_rect);
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
         if let Some(rect) = outer {
             let pos = (rect.min.x.round(), rect.min.y.round());
             if !pos.0.is_finite() || !pos.1.is_finite() {
@@ -460,6 +678,17 @@ impl App {
             let stored = self.cfg.position.map(|(x, y)| (x.round(), y.round()));
             if stored != Some(pos) {
                 self.cfg.position = Some(pos);
+                self.save_position = true;
+            }
+        }
+        // Remember the monitor too, so a position from another screen is clamped.
+        if let Some(size) = monitor
+            && size.x > 0.0
+        {
+            let stored = self.cfg.monitor.map(|(w, h)| (w.round(), h.round()));
+            let now_size = (size.x.round(), size.y.round());
+            if stored != Some(now_size) {
+                self.cfg.monitor = Some(now_size);
                 self.save_position = true;
             }
         }
@@ -474,6 +703,9 @@ impl App {
     /// the PNG renderer.
     pub(crate) fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         self.bar(ui, ctx);
+        if let Some(index) = self.detail {
+            self.detail_card(ui, ctx, index);
+        }
         if self.panel_open || self.render_panel {
             self.panel(ui, ctx);
         }

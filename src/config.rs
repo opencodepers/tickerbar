@@ -42,6 +42,9 @@ pub struct Config {
     pub show_after_hours: bool,
     pub width_mode: WidthMode,
     pub position: Option<(f32, f32)>,
+    /// Size of the monitor the bar sat on, so a restored position can be checked.
+    #[serde(default)]
+    pub monitor: Option<(f32, f32)>,
 }
 
 impl Default for Config {
@@ -57,6 +60,7 @@ impl Default for Config {
             show_after_hours: true,
             width_mode: WidthMode::Full,
             position: None,
+            monitor: None,
         }
     }
 }
@@ -103,6 +107,20 @@ impl Config {
         {
             self.position = None;
         }
+        if let Some((w, h)) = self.monitor
+            && (!w.is_finite() || !h.is_finite() || w < 320.0 || h < 200.0 || w > 100_000.0 || h > 100_000.0)
+        {
+            self.monitor = None;
+        }
+    }
+
+    /// Clamp a restored position into the current monitor, so a bar saved on a
+    /// screen that is gone does not land off-screen.
+    pub fn place(&self, monitor: (f32, f32)) -> (f32, f32) {
+        let (mut x, mut y) = self.position.unwrap_or((0.0, 0.0));
+        x = x.clamp(0.0, (monitor.0 - 80.0).max(0.0));
+        y = y.clamp(0.0, (monitor.1 - 30.0).max(0.0));
+        (x, y)
     }
 
     pub fn to_json(&self) -> String {

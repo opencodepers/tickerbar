@@ -100,11 +100,25 @@ fn yahoo_error(body: &str) -> Option<String> {
     None
 }
 
+/// True when Yahoo asked us to slow down.
+pub fn is_rate_limited(error: &str) -> bool {
+    error.starts_with("HTTP 429")
+}
+
+/// Wait after a 429: 4 s, then double, up to 30 s.
+pub fn next_backoff(current: f64) -> f64 {
+    if current < 4.0 { 4.0 } else { (current * 2.0).min(30.0) }
+}
+
 pub fn fetch_quote(agent: &ureq::Agent, symbol: &str, now: i64) -> Result<Quote, String> {
     let chart = get(agent, &chart_url(symbol)).and_then(|body| parse_chart(&body, now));
     match chart {
         Ok(quote) => Ok(quote),
         Err(chart_err) => {
+            // A 429 means "slow down"; a second request would only make it worse.
+            if is_rate_limited(&chart_err) {
+                return Err(chart_err);
+            }
             // Fall back to the batch quote endpoint for this one symbol.
             let symbols = vec![symbol.to_string()];
             match get(agent, &batch_url(&symbols)).and_then(|body| parse_quote_batch(&body, now)) {
@@ -120,7 +134,13 @@ pub fn fetch_quote(agent: &ureq::Agent, symbol: &str, now: i64) -> Result<Quote,
 pub fn fetch_batch(agent: &ureq::Agent, symbols: &[String], now: i64) -> Vec<(String, Result<Quote, String>)> {
     let mut results: Vec<(String, Result<Quote, String>)> = Vec::with_capacity(symbols.len());
     for symbol in symbols {
-        results.push((symbol.clone(), fetch_quote(agent, symbol, now)));
+        let result = fetch_quote(agent, symbol, now);
+        let stop = result.as_ref().err().is_some_and(|err| is_rate_limited(err));
+        results.push((symbol.clone(), result));
+        // A 429 applies to the whole client, so stop knocking.
+        if stop {
+            break;
+        }
     }
     results
 }
@@ -255,6 +275,12 @@ pub fn parse_chart(body: &str, now: i64) -> Result<Quote, String> {
             .and_then(Value::as_f64)
     };
 
+    // Sparkline: every close in the intraday series, in order.
+    let candles: Vec<f32> = (0..timestamps.len())
+        .filter_map(|i| at("close", i))
+        .map(|v| v as f32)
+        .collect();
+
     // Day open: the first bar of the regular session that has an open price.
     let open = match regular_start {
         Some(start) => timestamps
@@ -317,6 +343,7 @@ pub fn parse_chart(body: &str, now: i64) -> Result<Quote, String> {
         quote_time: meta.get("regularMarketTime").and_then(Value::as_i64).unwrap_or(0),
         decimals: decimals_of(meta),
         after,
+        candles,
     })
 }
 
@@ -388,6 +415,7 @@ pub fn parse_quote_batch(body: &str, now: i64) -> Result<Vec<Quote>, String> {
             quote_time: item.get("regularMarketTime").and_then(Value::as_i64).unwrap_or(0),
             decimals: decimals_of(item),
             after,
+            candles: Vec::new(),
         });
     }
     if out.is_empty() {
