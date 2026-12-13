@@ -83,6 +83,10 @@ pub const MOVER_SYMBOLS: &[&str] = &[
     "HD", "CVX", "MRK", "ABBV", "PEP", "KO", "AVGO", "COST", "WMT", "BAC", "NFLX", "ADBE", "CRM", "AMD", "INTC",
 ];
 
+pub const MOVER_CRYPTO: &[&str] = &[
+    "BTC-USD", "ETH-USD", "SOL-USD", "BNB-USD", "XRP-USD", "ADA-USD", "DOGE-USD", "AVAX-USD", "DOT-USD", "LINK-USD",
+];
+
 /// Split a list of (symbol, price, change_pct) into top 5 gainers and top 5
 /// losers, sorted as required.
 pub fn split_movers(items: &[(String, f64, f64)]) -> (Vec<(String, f64, f64)>, Vec<(String, f64, f64)>) {
@@ -345,12 +349,16 @@ pub struct App {
     pub sidebar_width: f32,
     pub top_movers: Vec<(String, f64, f64)>,
     pub top_losers: Vec<(String, f64, f64)>,
+    pub top_crypto: Vec<(String, f64, f64)>,
+    pub sidebar_tab: usize,
+    pub crypto_age: Option<std::time::Instant>,
+    pub crypto_last_fetch: f64,
     pub movers_age: Option<std::time::Instant>,
     pub movers_last_fetch: f64,
     pub sidebar_scroll: f32,
     #[cfg(windows)]
     pub hwnd: Option<usize>,
-    pub movers_rx: Option<std::sync::mpsc::Receiver<Vec<(String, f64, f64)>>>,
+    pub movers_rx: Option<std::sync::mpsc::Receiver<(Vec<(String, f64, f64)>, Vec<(String, f64, f64)>)>>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
     pub detail: Option<usize>,
@@ -557,6 +565,10 @@ impl App {
             sidebar_width,
             top_movers: Vec::new(),
             top_losers: Vec::new(),
+            top_crypto: Vec::new(),
+            sidebar_tab: 0,
+            crypto_age: None,
+            crypto_last_fetch: 0.0,
             movers_age: None,
             movers_last_fetch: 0.0,
             sidebar_scroll: 0.0,
@@ -1925,43 +1937,39 @@ impl App {
             let (tx, rx) = std::sync::mpsc::channel();
             self.movers_rx = Some(rx);
             let symbols: Vec<String> = MOVER_SYMBOLS.iter().map(|s| s.to_string()).collect();
+            let crypto_symbols: Vec<String> = MOVER_CRYPTO.iter().map(|s| s.to_string()).collect();
             std::thread::spawn(move || {
                 let agent = ureq::agent();
                 let now_unix = chrono::Local::now().timestamp();
-                let results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
-                let mut items = Vec::new();
-                let mut errs = Vec::new();
-                for (sym, res) in results {
-                    match res {
-                        Ok(q) => items.push((sym, q.price, q.change_pct())),
-                        Err(e) => errs.push(format!("{}: {}", sym, e)),
+                let stock_results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
+                let mut stock_items = Vec::new();
+                for (sym, res) in stock_results {
+                    if let Ok(q) = res {
+                        stock_items.push((sym, q.price, q.change_pct()));
                     }
                 }
-                let sample: Vec<String> = items
-                    .iter()
-                    .take(5)
-                    .map(|i| format!("{} {:.2} {}", i.0, i.1, i.2))
-                    .collect();
-                let _ = std::fs::write(
-                    std::env::temp_dir().join("movers_err.txt"),
-                    format!(
-                        "items={} errs={} sample={}",
-                        items.len(),
-                        errs.join("; "),
-                        sample.join(" | ")
-                    ),
-                );
-                let _ = tx.send(items);
+                let crypto_results = crate::yahoo::fetch_batch(&agent, &crypto_symbols, now_unix);
+                let mut crypto_items = Vec::new();
+                for (sym, res) in crypto_results {
+                    if let Ok(q) = res {
+                        crypto_items.push((sym, q.price, q.change_pct()));
+                    }
+                }
+                crypto_items.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+                crypto_items.truncate(8);
+                let _ = tx.send((stock_items, crypto_items));
             });
         }
         // Collect finished mover fetch.
         if let Some(rx) = &self.movers_rx
-            && let Ok(items) = rx.try_recv()
+            && let Ok((stock_items, crypto_items)) = rx.try_recv()
         {
-            let (g, l) = split_movers(&items);
+            let (g, l) = split_movers(&stock_items);
             self.top_movers = g;
             self.top_losers = l;
+            self.top_crypto = crypto_items;
             self.movers_age = Some(std::time::Instant::now());
+            self.crypto_age = Some(std::time::Instant::now());
             self.movers_rx = None;
         }
 
@@ -2035,16 +2043,17 @@ impl App {
         };
         let sidebar_w = if self.sidebar_open { self.sidebar_width } else { 0.0 };
         let want_w = if self.panel_open {
-            (sidebar_w + bar_w).max(PANEL_X * 2.0 + self.panel_w)
+            bar_w.max(PANEL_X * 2.0 + self.panel_w)
         } else {
-            sidebar_w + bar_w
+            bar_w
         };
+        let sidebar_h: f32 = if self.sidebar_open { 360.0 } else { 0.0 };
         // The window is the sidebar column plus the strip. When the sidebar is
         // open the column runs the full monitor height; the strip sits at the
         // top of the remaining width.
         let bar_h = self.bar_height();
         let want_h = if self.sidebar_open {
-            monitor.y
+            bar_h + sidebar_h
         } else if self.panel_open {
             bar_h + PANEL_GAP + self.panel_height()
         } else if self.detail.is_some() {

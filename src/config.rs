@@ -154,7 +154,7 @@ impl Default for Config {
             pin_on_top: true,
             fields: default_fields(),
             sidebar_open: true,
-            sidebar_width: 170.0,
+            sidebar_width: 224.0,
         }
     }
 }
@@ -294,7 +294,7 @@ pub fn default_fields() -> Vec<String> {
 }
 
 fn default_sidebar_width() -> f32 {
-    170.0
+    224.0
 }
 
 pub fn dir() -> Option<PathBuf> {

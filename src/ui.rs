@@ -630,67 +630,93 @@ impl App {
             self.toggle_panel(self.now);
         }
         // Blocks, clipped to the strip: nothing reaches the clock.
-        // Sidebar on the left.
+        // Sidebar hangs below the bar at the left edge (mockup shape).
         if self.sidebar_open {
-            let side_rect = Rect::from_min_size(pos2(full.left(), full.top()), vec2(self.sidebar_width, full.height()));
+            let side_rect = Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(self.sidebar_width, 360.0));
             painter.rect_filled(side_rect, 0.0, p.surface);
             painter.rect_stroke(side_rect, 0.0, stroke(1.0, p.line), StrokeKind::Inside);
+            // header row: back chevron + "Top gainers" + green LIVE dot
+            let chev_rect = Rect::from_min_size(pos2(side_rect.left() + 8.0, side_rect.top() + 10.0), vec2(24.0, 24.0));
+            let chev = ui.interact(chev_rect, ui.scope_id().with("sidebar-chev"), Sense::click());
+            if chev.clicked() {
+                self.sidebar_open = false;
+                self.cfg.sidebar_open = false;
+                self.save();
+            }
             txt(
                 &painter,
-                side_rect.left() + 8.0,
-                side_rect.top() + 4.0,
-                format!(
-                    "Top movers \u{00b7} {}",
-                    self.movers_age
-                        .map(|t| format!("{}s", t.elapsed().as_secs()))
-                        .unwrap_or_else(|| "--".to_string())
-                ),
-                theme::f_text(11.0),
+                chev_rect.left() + 4.0,
+                chev_rect.top() + 4.0,
+                "<",
+                theme::f_text(14.0),
                 p.muted,
             );
-            let mut y = side_rect.top() + 22.0;
             txt(
                 &painter,
-                side_rect.left() + 8.0,
-                y,
-                "Gainers",
-                theme::f_text(9.0),
-                p.faint,
+                side_rect.left() + 36.0,
+                side_rect.top() + 14.0,
+                "Top gainers",
+                theme::f_text(13.0),
+                p.text,
             );
-            y += 18.0;
-            for (sym, price, pct) in self.top_movers.clone() {
-                if y + 14.0 > side_rect.bottom() {
+            // LIVE dot
+            painter.circle_filled(pos2(side_rect.right() - 44.0, side_rect.top() + 18.0), 3.0, p.success);
+            txt(
+                &painter,
+                side_rect.right() - 36.0,
+                side_rect.top() + 14.0,
+                "LIVE",
+                theme::f_text(9.0),
+                p.success,
+            );
+            // tabs
+            let tab_y = side_rect.top() + 44.0;
+            let tab_w = (side_rect.width() - 20.0) / 2.0;
+            for (i, label) in ["Stocks", "Crypto"].iter().enumerate() {
+                let tr = Rect::from_min_size(
+                    pos2(side_rect.left() + 10.0 + i as f32 * (tab_w + 3.0), tab_y),
+                    vec2(tab_w, 22.0),
+                );
+                let tresp = ui.interact(tr, ui.scope_id().with(("tab", *label)), Sense::click());
+                if tresp.clicked() {
+                    self.sidebar_tab = i;
+                }
+                if self.sidebar_tab == i {
+                    painter.rect_filled(tr, corner(R_SM), p.surface_3);
+                }
+                txt(
+                    &painter,
+                    tr.center().x - 18.0,
+                    tr.top() + 5.0,
+                    *label,
+                    theme::f_text(11.0),
+                    if self.sidebar_tab == i { p.text } else { p.muted },
+                );
+            }
+            // rows
+            let mut y = tab_y + 28.0;
+            let rows: Vec<(String, String, f64, f64)> = if self.sidebar_tab == 0 {
+                self.top_movers
+                    .iter()
+                    .take(8)
+                    .enumerate()
+                    .map(|(i, (s, price, pct))| (format!("{}", i + 1), s.clone(), *price, *pct))
+                    .collect()
+            } else {
+                self.top_crypto
+                    .iter()
+                    .take(8)
+                    .enumerate()
+                    .map(|(i, (s, price, pct))| (format!("{}", i + 1), s.clone(), *price, *pct))
+                    .collect()
+            };
+            for (rank, sym, price, pct) in &rows {
+                if y + 40.0 > side_rect.bottom() - 24.0 {
                     break;
                 }
-                let row = Rect::from_min_size(pos2(side_rect.left(), y), vec2(side_rect.width(), 14.0));
+                let row = Rect::from_min_size(pos2(side_rect.left(), y), vec2(side_rect.width(), 36.0));
                 let resp = ui.interact(row, ui.scope_id().with(("mover", sym.clone())), Sense::click());
                 if resp.clicked() {
-                    // add if not present, then open detail
-                    if !self.entries.iter().any(|e| e.symbol == *sym) {
-                        self.entries.push(crate::app::Entry {
-                            symbol: sym.clone(),
-                            name: sym.clone(),
-                            quote: None,
-                            error: None,
-                            last_ok: None,
-                            last_ok_unix: None,
-                            feed: None,
-                        });
-                        self.need_fetch = true;
-                    }
-                    if let Some(i) = self.entries.iter().position(|e| e.symbol == *sym) {
-                        self.selected = Some(i);
-                        self.toggle_detail(i);
-                    }
-                }
-                // + button
-                let plus_rect = Rect::from_min_size(pos2(side_rect.right() - 16.0, y), vec2(14.0, 14.0));
-                let plus = ui.interact(
-                    plus_rect,
-                    ui.scope_id().with(("mover-plus", sym.clone())),
-                    Sense::click(),
-                );
-                if plus.clicked() {
                     if !self.entries.iter().any(|e| e.symbol == *sym) {
                         self.entries.push(crate::app::Entry {
                             symbol: sym.clone(),
@@ -704,100 +730,86 @@ impl App {
                         self.need_fetch = true;
                         self.ensure_stream();
                     }
+                    if let Some(i) = self.entries.iter().position(|e| e.symbol == *sym) {
+                        self.selected = Some(i);
+                        self.toggle_detail(i);
+                    }
                 }
-                let sym = truncate(ui, &sym, theme::f_text(11.0), side_rect.width() - 30.0);
-                txt(&painter, side_rect.left() + 8.0, y, sym, theme::f_text(11.0), p.text);
-                txt_r(
+                // hairline
+                painter.line_segment(
+                    [
+                        pos2(side_rect.left() + 8.0, y - 1.0),
+                        pos2(side_rect.right() - 8.0, y - 1.0),
+                    ],
+                    stroke(1.0, p.line),
+                );
+                txt(
                     &painter,
-                    side_rect.right() - 20.0,
-                    y,
-                    format!("{:.2}", price),
-                    theme::f_mono(10.0),
+                    side_rect.left() + 8.0,
+                    y + 2.0,
+                    rank,
+                    theme::f_text(10.0),
                     p.muted,
                 );
-                let pct_color = if pct >= 0.0 { p.success } else { p.danger };
-                txt_r(
+                txt(
                     &painter,
-                    side_rect.right() - 20.0,
-                    y + 0.0,
-                    String::new(),
-                    theme::f_mono(10.0),
-                    pct_color,
+                    side_rect.left() + 24.0,
+                    y + 2.0,
+                    sym,
+                    theme::f_text(12.0),
+                    p.text,
                 );
-                // draw pct at right
-                let pct_text = format!("{:+.2}%", pct);
+                txt(
+                    &painter,
+                    side_rect.left() + 24.0,
+                    y + 18.0,
+                    sym,
+                    theme::f_text(9.0),
+                    p.muted,
+                );
+                let pct_color = if *pct >= 0.0 { p.success } else { p.danger };
                 txt_r(
                     &painter,
-                    side_rect.right() - 20.0,
-                    y,
-                    pct_text,
+                    side_rect.right() - 8.0,
+                    y + 2.0,
+                    format!("{:.2}", price),
+                    theme::f_mono(11.0),
+                    p.text,
+                );
+                txt_r(
+                    &painter,
+                    side_rect.right() - 8.0,
+                    y + 18.0,
+                    format!("{:+.2}%", pct),
                     theme::f_mono(10.0),
                     pct_color,
                 );
                 if resp.hovered() {
-                    txt(&painter, side_rect.right() - 14.0, y, "+", theme::f_text(10.0), p.muted);
-                }
-                y += 18.0;
-            }
-            y += 4.0;
-            if y + 14.0 < side_rect.bottom() {
-                txt(
-                    &painter,
-                    side_rect.left() + 8.0,
-                    y,
-                    "Losers",
-                    theme::f_text(10.5),
-                    p.faint,
-                );
-                y += 18.0;
-                for (sym, price, pct) in self.top_losers.clone() {
-                    if y + 14.0 > side_rect.bottom() {
-                        break;
-                    }
-                    let sym = truncate(ui, &sym, theme::f_text(11.0), side_rect.width() - 30.0);
-                    txt(&painter, side_rect.left() + 8.0, y, sym, theme::f_text(11.0), p.text);
-                    txt_r(
+                    txt(
                         &painter,
-                        side_rect.right() - 20.0,
-                        y,
-                        format!("{:.2}", price),
-                        theme::f_mono(10.0),
+                        side_rect.right() - 24.0,
+                        y + 18.0,
+                        "+",
+                        theme::f_text(10.0),
                         p.muted,
                     );
-                    let pct_text = format!("{:+.2}%", pct);
-                    txt_r(
-                        &painter,
-                        side_rect.right() - 20.0,
-                        y,
-                        pct_text,
-                        theme::f_mono(10.0),
-                        p.danger,
-                    );
-                    txt(&painter, side_rect.right() - 14.0, y, "+", theme::f_text(10.0), p.muted);
-                    y += 18.0;
                 }
+                y += 40.0;
             }
-            // footer pinned at bottom
-            let stale_count = self.entries.iter().filter(|e| self.is_stale(e)).count();
+            // footer
+            let source = if self.sidebar_tab == 0 { "Yahoo" } else { "Binance" };
+            let updated = self
+                .movers_age
+                .map(|t| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
+                .unwrap_or_else(|| "Updated --:--:--".to_string());
             txt(
                 &painter,
                 side_rect.left() + 8.0,
-                side_rect.bottom() - 16.0,
-                format!("Yahoo \u{00b7} {} stale", stale_count),
+                side_rect.bottom() - 18.0,
+                format!("{} \u{00b7} {}", updated, source),
                 theme::f_text(9.0),
-                p.faint,
+                p.muted,
             );
-            // collapse handle: 6 px grab area on right edge
-            let handle_rect = Rect::from_min_size(
-                pos2(side_rect.right() - 6.0, side_rect.top()),
-                vec2(6.0, side_rect.height()),
-            );
-            let hr = ui.interact(handle_rect, ui.scope_id().with("sidebar-handle"), Sense::click());
-            if hr.clicked() {
-                self.sidebar_open = false;
-                self.cfg.sidebar_open = false;
-                self.save();
-            }
             self.register_passive("sidebar", side_rect);
         } else {
             // collapsed: show handle to reopen
