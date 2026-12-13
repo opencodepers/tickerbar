@@ -1,6 +1,6 @@
 [package]
 name = "tickerbar"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A thin always-on-top Windows bar with live stock prices"
 license = "MIT"
@@ -20,3 +20,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[target."cfg(windows)".dependencies]
+tray-icon = "0.28.0"
