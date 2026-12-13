@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.5.
+Version 0.1.6.
 
 ![The bar](docs/bar-dark.png)
 
@@ -45,7 +45,7 @@ empty.
 
 ```
 cargo fmt --check
-cargo test                    # 59 tests
+cargo test                    # 71 tests
 cargo build --release         # finishes with no warnings
 ```
 
@@ -59,50 +59,64 @@ tb-cli --cw-data ID AAPL             print the raw ChartsWatcher data answer onc
 tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
 tb-cli --render-shot out.png         draw the bar to a PNG
   --panel [--light] [--debug-input]  draw the panel, with the click trace
+  --width 380                        draw the panel at 380 or 520 points
 ```
 
 ## Search
 
-Typing in the panel's field asks Yahoo's search endpoint; every hit is a row
-under the field, with the symbol, the name and the exchange. The first row is
-the one Enter adds, the arrow keys move that mark, a click adds the row it is
-on, and Escape closes the panel and clears the field. A plain line says what is
-happening: `Type a symbol or a name`, `Looking…`, or
-`No match for "aapxxx", did you mean AAPL?`. A failed request keeps the rows
-that are already there and prints the reason in that line.
+The search reads a list of symbols that is built into the binary
+(`src/universe.rs`: the S&P 500, the Nasdaq-100 and the 500 most traded US
+stocks, with a few crypto, index and FX symbols, 873 in all). Every keystroke is
+matched against that list in the same frame, so the rows appear with no network
+at all. `python3 scripts/make-universe.py` rebuilds the list.
 
-Yahoo is not always close enough, so a short local list in `src/suggest.rs`
-(`AAPL`, `MSFT`, `NVDA`, `BTC-USD`, `ETH-USD`, `LLOY.L`, `AZN.L`, `^FTSE`,
-`^GSPC`, `EURUSD=X` and about twenty more) is matched by edit distance of one
-or two characters against the symbol, its parts and the words of the name.
-Those rows are added after Yahoo's and marked `close match`. So `btc` and
-`bitcoin` reach `BTC-USD`, `ftse` reaches `^FTSE`, and `aple` offers AAPL even
-though Yahoo answers with APLE. Short words and short queries get one edit at
-most, so `btc` does not drift onto `intc`.
+The match is plain and predictable, best first: the symbol itself, a symbol
+prefix, the same letters in another order (`tlsa` is TSLA), a name that starts
+with the query, a word of a name that starts with it, then one wrong letter, and
+last a word of a name one or two letters off. The top 8 rows show the symbol,
+the name and a short mark for the type or the exchange.
+
+Yahoo's symbol search is asked as an extra source 150 ms after the typing stops,
+and its rows are added after the built-in ones, never in front of them. The line
+under the field says `Type a symbol or a name`, `Searching` for at most two
+seconds while a request is out, or `No match for "tlsa"` (with a suggestion when
+there is one). There is no pending state that outlives a request: a new text
+drops the old one, an answer for another text is logged and thrown away, and an
+unanswered request is forgotten after 8 s.
+
+The first row is the one Enter adds, the arrow keys move that mark, a click adds
+the row it is on, and Escape closes the panel and clears the field. Ctrl+V
+pastes into the search field or the token field; the paste event is taken at the
+top of the frame and given to one field only, so nothing is inserted twice.
 
 ## Feeds
 
 Prices come from Yahoo by default. The panel's Data section adds a second
-source: ChartsWatcher. Pick `ChartsWatcher`, paste the API token from
-ChartsWatcher's API settings page (it needs the `config:read` scope), press
-`List` to choose one saved stock-info configuration, then `Save`.
+source: ChartsWatcher. With `Yahoo` picked the section holds nothing but the two
+buttons. Pick `ChartsWatcher` and two rows appear: the token (paste it with
+`Paste` or Ctrl+V, press `Show` to read it back) and `Load my charts`, which
+fills a dropdown with the saved chart lists of that account, by name. `Save`
+keeps both.
 
-- **Quote call:** `GET https://app.chartswatcher.com/api/v2/stock-infos/{id}/data/{symbol}`
+A chart list is simply the saved list of charts on the ChartsWatcher account.
+There is no Yahoo key: Yahoo needs nothing at all.
+
+- **Quote call:** `GET https://app.chartswatcher.com/api/v2/stock-infos/{config}/data/{symbol}`
   with `Authorization: Bearer <token>`. `GET /api/v2/stock-infos?page=0&size=50`
-  fills the config list, which is kept in memory and not fetched on a poll.
+  fills the chart-list dropdown, which is kept in memory and not fetched on a poll.
 - **Fallback:** if the ChartsWatcher call fails, that symbol is fetched from
   Yahoo. Each row shows a small `CW` or `Yahoo` mark, and the panel prints the
   reason under the Data section.
 - **Token:** stored in `%APPDATA%\Tickerbar\config.json` as you typed it, and
   never anywhere else. It is sent only in the request header, and it is
   replaced by `••••` in every message the app can show.
-- **Errors:** 401 (bad token), 403 (token scope), 404 (unknown id or symbol)
-  and a timeout each get a plain line.
+- **Errors:** 401 (bad token), 403 (token scope), 404 (unknown chart list or
+  symbol) and a timeout each get a plain line.
 
 The data answer is not in the OpenAPI document, so the app finds the usual
 field names (`price`, `previousClose`, `open`, `dayHigh`, `dayLow`, `volume`,
-`time`) at any depth. `tb-cli --cw-data ID SYMBOL` prints the raw answer once
-with the token hidden, to check the shape against a real one.
+`time`) at any depth. `tb-cli --cw-data CONFIG SYMBOL` prints the raw answer
+once with the token hidden, to check the shape against a real one.
 
 ## Panel input
 
@@ -113,9 +127,9 @@ click. `tickerbar.exe --debug-input` draws one line at the bottom of the panel
 with the last click position and the name of the control that took it, and
 keeps a short log of the search sequence numbers.
 
-A search has a hard 8 s deadline. If the answer does not come back, the panel
-stops saying `Looking…` and says the search timed out. The search thread also
-survives a panic, so a broken answer cannot leave the panel waiting.
+The search thread survives a panic, so a broken Yahoo answer cannot leave the
+panel waiting. The rows from the built-in list are already on screen before
+Yahoo is asked.
 
 ## Config
 

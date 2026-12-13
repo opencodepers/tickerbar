@@ -3041,8 +3041,9 @@ dependencies = [
 
 [[package]]
 name = "tickerbar"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
+ "arboard",
  "chrono",
  "eframe",
  "png 0.17.16",
