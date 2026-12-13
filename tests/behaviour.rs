@@ -381,12 +381,10 @@ mod proto_tests {
 
     #[test]
     fn btc_frame_decodes_without_the_json_envelope() {
-        let bare = BTC
-            .split("\"message\":\"")
-            .nth(1)
-            .unwrap()
-            .trim_end_matches("\"}\n")
-            .trim();
+        // Read the payload out of the envelope through JSON, so a file checked
+        // out with CRLF line endings reads the same as one with LF.
+        let envelope: serde_json::Value = serde_json::from_str(BTC).expect("envelope");
+        let bare = envelope["message"].as_str().expect("message field");
         let tick = decode_frame(bare).expect("BTC frame");
         assert_eq!(tick.symbol, "BTC-USD");
         assert!((tick.price - 47725.62).abs() < 0.02, "{}", tick.price);
