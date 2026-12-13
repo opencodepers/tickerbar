@@ -77,6 +77,24 @@ pub const CONTEXT_MENU_ITEMS: &[&str] = &[
     "Remove",
 ];
 
+/// Symbols fetched for the top-movers sidebar.
+pub const MOVER_SYMBOLS: &[&str] = &[
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "BRK-B", "UNH", "JNJ", "V", "XOM", "JPM", "PG", "MA",
+    "HD", "CVX", "MRK", "ABBV", "PEP", "KO", "AVGO", "COST", "WMT", "BAC", "NFLX", "ADBE", "CRM", "AMD", "INTC",
+];
+
+/// Split a list of (symbol, price, change_pct) into top 5 gainers and top 5
+/// losers, sorted as required.
+pub fn split_movers(items: &[(String, f64, f64)]) -> (Vec<(String, f64, f64)>, Vec<(String, f64, f64)>) {
+    let mut gainers: Vec<_> = items.iter().filter(|i| i.2 > 0.0).cloned().collect();
+    gainers.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    gainers.truncate(5);
+    let mut losers: Vec<_> = items.iter().filter(|i| i.2 < 0.0).cloned().collect();
+    losers.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+    losers.truncate(5);
+    (gainers, losers)
+}
+
 /// The facts a symbol block can show, in the order the chooser lists them.
 pub const FIELDS: &[&str] = &[
     "symbol",
@@ -323,6 +341,13 @@ pub struct App {
     /// The block a click picked. It is only a highlight: no popup opens.
     pub selected: Option<usize>,
     pub context_menu: Option<usize>,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub top_movers: Vec<(String, f64, f64)>,
+    pub top_losers: Vec<(String, f64, f64)>,
+    pub movers_age: Option<std::time::Instant>,
+    pub movers_last_fetch: f64,
+    pub movers_rx: Option<std::sync::mpsc::Receiver<Vec<(String, f64, f64)>>>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
     pub detail: Option<usize>,
@@ -439,6 +464,8 @@ impl App {
         let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
         let pin_on_top = cfg.pin_on_top;
+        let sidebar_open = cfg.sidebar_open;
+        let sidebar_width = cfg.sidebar_width;
         if cfg.fields.is_empty() {
             cfg.fields = crate::config::default_fields();
         }
@@ -520,6 +547,13 @@ impl App {
             persist: false,
             selected: None,
             context_menu: None,
+            sidebar_open,
+            sidebar_width,
+            top_movers: Vec::new(),
+            top_losers: Vec::new(),
+            movers_age: None,
+            movers_last_fetch: 0.0,
+            movers_rx: None,
             snapped_pending: None,
             detail: None,
             detail_rects: Vec::new(),
@@ -1873,13 +1907,70 @@ impl App {
             ctx.request_repaint();
             self.frame_requested = true;
         }
+        // Top movers: fetch at most once a minute.
+        if self.movers_rx.is_none() && (self.movers_last_fetch == 0.0 || now - self.movers_last_fetch >= 60.0) {
+            self.movers_last_fetch = now;
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.movers_rx = Some(rx);
+            let symbols: Vec<String> = MOVER_SYMBOLS.iter().map(|s| s.to_string()).collect();
+            std::thread::spawn(move || {
+                let agent = ureq::agent();
+                let now_unix = chrono::Local::now().timestamp();
+                let results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
+                let mut items = Vec::new();
+                let mut errs = Vec::new();
+                for (sym, res) in results {
+                    match res {
+                        Ok(q) => items.push((sym, q.price, q.change_pct())),
+                        Err(e) => errs.push(format!("{}: {}", sym, e)),
+                    }
+                }
+                let sample: Vec<String> = items
+                    .iter()
+                    .take(5)
+                    .map(|i| format!("{} {:.2} {}", i.0, i.1, i.2))
+                    .collect();
+                let _ = std::fs::write(
+                    std::env::temp_dir().join("movers_err.txt"),
+                    format!(
+                        "items={} errs={} sample={}",
+                        items.len(),
+                        errs.join("; "),
+                        sample.join(" | ")
+                    ),
+                );
+                let _ = tx.send(items);
+            });
+        }
+        // Collect finished mover fetch.
+        if let Some(rx) = &self.movers_rx
+            && let Ok(items) = rx.try_recv()
+        {
+            let (g, l) = split_movers(&items);
+            self.top_movers = g;
+            self.top_losers = l;
+            self.movers_age = Some(std::time::Instant::now());
+            self.movers_rx = None;
+        }
+
         if self.dump_state && now - self.dump_last >= 5.0 {
             self.dump_last = now;
             let mut lines = Vec::new();
             for e in &self.entries {
-                let price = e.quote.as_ref().map(|q| q.price_str()).unwrap_or_else(|| "--".to_string());
+                let price = e
+                    .quote
+                    .as_ref()
+                    .map(|q| q.price_str())
+                    .unwrap_or_else(|| "--".to_string());
                 let stale = self.is_stale(e);
                 lines.push(format!("{} {} stale={}", e.symbol, price, stale));
+            }
+            lines.push("---movers---".to_string());
+            for (sym, price, pct) in &self.top_movers {
+                lines.push(format!("GAINER {} {:.2} {:+.2}%", sym, price, pct));
+            }
+            for (sym, price, pct) in &self.top_losers {
+                lines.push(format!("LOSER {} {:.2} {:+.2}%", sym, price, pct));
             }
             if let Some(dir) = crate::config::dir() {
                 let _ = std::fs::write(dir.join("state.txt"), lines.join("\n"));
