@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod config;
+pub mod cw;
 pub mod icon;
 pub mod model;
 pub mod proto;

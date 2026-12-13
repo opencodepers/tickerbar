@@ -251,6 +251,16 @@ mod app_tests {
     use tickerbar::model::{MarketState, Quote};
     use tickerbar::yahoo::Hit;
 
+    /// One fetch result for the current feed.
+    pub fn qr(symbol: &str, result: Result<Quote, String>) -> tickerbar::worker::QuoteResult {
+        tickerbar::worker::QuoteResult {
+            symbol: symbol.to_string(),
+            result,
+            feed: tickerbar::worker::Feed::Yahoo,
+            fallback: None,
+        }
+    }
+
     fn sample(symbol: &str, price: f64) -> Quote {
         Quote {
             symbol: symbol.to_string(),
@@ -279,14 +289,14 @@ mod app_tests {
         app.now = 10.0;
 
         let good = sample("AAPL", 338.65);
-        app.apply_results(vec![("AAPL".into(), Ok(good))], 10.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(good))], 10.0, Instant::now());
         assert_eq!(app.entries[0].quote.as_ref().map(|q| q.price), Some(338.65));
         assert!(app.status.is_none());
         assert!(!app.is_stale(&app.entries[0]));
 
         // A later failed request: old price stays, nothing is zeroed, value is stale.
         app.apply_results(
-            vec![("AAPL".into(), Err("HTTP 500: server error".into()))],
+            vec![qr("AAPL", Err("HTTP 500: server error".into()))],
             12.0,
             Instant::now(),
         );
@@ -309,7 +319,7 @@ mod app_tests {
         cfg.stocks = vec![StockCfg::new("ZZZZ", "")];
         let mut app = App::with_config(cfg);
         app.apply_results(
-            vec![("ZZZZ".into(), Err("Yahoo: no data found".into()))],
+            vec![qr("ZZZZ", Err("Yahoo: no data found".into()))],
             1.0,
             Instant::now(),
         );
@@ -325,12 +335,12 @@ mod app_tests {
         let mut app = App::with_config(cfg);
         let mut quote = sample("AAPL", 10.0);
         quote.market_state = MarketState::Open;
-        app.apply_results(vec![("AAPL".into(), Ok(quote))], 1.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(quote))], 1.0, Instant::now());
         assert_eq!(app.effective_poll(), 2.0);
 
         let mut closed = sample("AAPL", 10.0);
         closed.market_state = MarketState::Closed;
-        app.apply_results(vec![("AAPL".into(), Ok(closed))], 2.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(closed))], 2.0, Instant::now());
         assert_eq!(app.effective_poll(), 30.0);
     }
 
@@ -360,11 +370,11 @@ mod app_tests {
         let mut cfg = Config::default();
         cfg.stocks = vec![StockCfg::new("AAPL", "")];
         let mut app = App::with_config(cfg);
-        app.apply_results(vec![("AAPL".into(), Ok(sample("AAPL", 10.0)))], 1.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(sample("AAPL", 10.0)))], 1.0, Instant::now());
         assert!(app.pulse.is_empty(), "first load does not pulse");
-        app.apply_results(vec![("AAPL".into(), Ok(sample("AAPL", 10.0)))], 2.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(sample("AAPL", 10.0)))], 2.0, Instant::now());
         assert!(app.pulse.is_empty(), "same price does not pulse");
-        app.apply_results(vec![("AAPL".into(), Ok(sample("AAPL", 11.0)))], 3.0, Instant::now());
+        app.apply_results(vec![qr("AAPL", Ok(sample("AAPL", 11.0)))], 3.0, Instant::now());
         assert!(app.pulse.contains_key("AAPL"));
     }
 }
@@ -531,7 +541,10 @@ mod live_data_tests {
         let mut app = App::with_config(Config::default());
         for (i, expected) in [4.0, 8.0, 16.0, 30.0, 30.0].iter().enumerate() {
             app.now = i as f64;
-            let failed = vec![("AAPL".to_string(), Err("HTTP 429: Too Many Requests".to_string()))];
+            let failed = vec![crate::app_tests::qr(
+                "AAPL",
+                Err("HTTP 429: Too Many Requests".to_string()),
+            )];
             app.apply_results(failed, i as f64, std::time::Instant::now());
             assert_eq!(app.rate_backoff, *expected);
         }

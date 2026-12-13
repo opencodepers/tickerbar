@@ -1,12 +1,13 @@
 //! Application state: config, quotes, fetches, window geometry.
 
-use crate::config::{Config, WidthMode};
+use crate::config::{Config, Source, WidthMode};
+use crate::cw::{self, CwConfig};
 use crate::model::Quote;
 use crate::proto::Pricing;
 use crate::stream::{Stream, StreamEvent, StreamState};
 use crate::theme::{self, Palette};
 use crate::tray::{self, Tray};
-use crate::worker::Fetcher;
+use crate::worker::{Feed, FeedCfg, Fetcher, QuoteResult};
 use crate::yahoo::Hit;
 use eframe::egui::{self, Context, Vec2};
 use std::collections::HashMap;
@@ -32,6 +33,8 @@ pub struct Entry {
     pub error: Option<String>,
     pub last_ok: Option<Instant>,
     pub last_ok_unix: Option<i64>,
+    /// The feed that gave the price on this row.
+    pub feed: Option<Feed>,
 }
 
 pub struct App {
@@ -56,6 +59,21 @@ pub struct App {
     pub search_picked: usize,
     /// True from the moment a search goes out until its answer arrives.
     pub search_looking: bool,
+    /// ChartsWatcher fields as the panel edits them, before Save.
+    pub cw_token: String,
+    pub cw_config: String,
+    pub cw_show_token: bool,
+    pub cw_show_list: bool,
+    /// The saved config list, kept in memory. Never fetched on a poll.
+    pub cw_configs: Vec<CwConfig>,
+    pub cw_configs_err: Option<String>,
+    pub cw_listing: bool,
+    /// The last Test connection line, or a plain error.
+    pub cw_test: Option<String>,
+    /// Why the ChartsWatcher feed fell back to Yahoo, when it did.
+    pub cw_fallback: Option<String>,
+    cw_seq: u64,
+    cw_pending: u64,
     pub pulse: HashMap<String, Pulse>,
     pub spin_start: Option<f64>,
     pub last_attempt: Option<f64>,
@@ -184,9 +202,12 @@ impl App {
                 error: None,
                 last_ok: None,
                 last_ok_unix: None,
+                feed: None,
             })
             .collect();
         let palette = Palette::of(cfg.theme);
+        let cw_token = cfg.cw_token.clone();
+        let cw_config = cfg.cw_config.clone();
         Self {
             cfg,
             entries,
@@ -207,6 +228,17 @@ impl App {
             search_due: None,
             search_picked: 0,
             search_looking: false,
+            cw_token,
+            cw_config,
+            cw_show_token: false,
+            cw_show_list: false,
+            cw_configs: Vec::new(),
+            cw_configs_err: None,
+            cw_listing: false,
+            cw_test: None,
+            cw_fallback: None,
+            cw_seq: 0,
+            cw_pending: 0,
             pulse: HashMap::new(),
             spin_start: None,
             last_attempt: None,
@@ -313,7 +345,7 @@ impl App {
         }
         self.fetch_seq += 1;
         let seq = self.fetch_seq;
-        self.fetcher.request(seq, self.symbols());
+        self.fetcher.request(seq, self.symbols(), self.feed_cfg());
         self.fetch_pending = seq;
         self.fetching = true;
         self.need_fetch = false;
@@ -419,6 +451,11 @@ impl App {
                 self.apply_results(msg.results, now, at);
             }
         }
+        while let Ok(msg) = self.fetcher.configs_rx.try_recv() {
+            if msg.seq == self.cw_pending {
+                self.apply_configs(msg.result);
+            }
+        }
         while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
             if msg.seq >= self.search_applied {
                 self.search_applied = msg.seq;
@@ -430,15 +467,28 @@ impl App {
 
     /// Merge a fetch result. A failure keeps the last good price, marks it stale,
     /// and never writes a zero.
-    pub fn apply_results(&mut self, results: Vec<(String, Result<Quote, String>)>, now: f64, at: Instant) {
+    pub fn apply_results(&mut self, results: Vec<QuoteResult>, now: f64, at: Instant) {
         self.fetching = false;
         self.last_attempt = Some(now);
         let mut first_error = None;
         let mut any_ok = false;
-        for (symbol, result) in results {
+        let mut fallback = None;
+        // Redact with both the saved and the typed token.
+        let saved = self.cfg.cw_token.clone();
+        let typed = self.cw_token.clone();
+        for QuoteResult {
+            symbol,
+            result,
+            feed,
+            fallback: cw_error,
+        } in results
+        {
             let Some(entry) = self.entries.iter_mut().find(|e| e.symbol == symbol) else {
                 continue;
             };
+            if let Some(reason) = cw_error {
+                fallback = Some(reason);
+            }
             match result {
                 Ok(quote) => {
                     any_ok = true;
@@ -456,16 +506,20 @@ impl App {
                     entry.quote = Some(quote);
                     entry.error = None;
                     entry.last_ok = Some(at);
+                    entry.feed = Some(feed);
                 }
                 Err(err) => {
+                    let err = cw::redact(&cw::redact(&err, &saved), &typed);
                     if first_error.is_none() {
                         first_error = Some(err.clone());
                     }
                     // Keep whatever price we last saw; it will render as stale.
                     entry.error = Some(err);
+                    entry.feed = Some(feed);
                 }
             }
         }
+        self.cw_fallback = fallback.map(|reason| self.clean(&reason));
         if any_ok {
             self.last_ok_at = Some(now);
             self.last_ok_unix = Some(chrono::Local::now().timestamp());
@@ -592,6 +646,7 @@ impl App {
             error: None,
             last_ok: None,
             last_ok_unix: None,
+            feed: None,
         });
         self.cfg
             .stocks
@@ -692,6 +747,134 @@ impl App {
         self.save();
     }
 
+    // ---------------------------------------------------- ChartsWatcher ----
+
+    /// The feed the next fetch uses, from the saved config.
+    pub fn feed_cfg(&self) -> FeedCfg {
+        FeedCfg {
+            feed: match self.cfg.source {
+                Source::Yahoo => Feed::Yahoo,
+                Source::ChartsWatcher => Feed::ChartsWatcher,
+            },
+            base: cw::BASE.to_string(),
+            token: self.cfg.cw_token.clone(),
+            config: self.cfg.cw_config.clone(),
+        }
+    }
+
+    /// Never let a token reach a message.
+    fn clean(&self, text: &str) -> String {
+        cw::redact(&cw::redact(text, &self.cfg.cw_token), &self.cw_token)
+    }
+
+    pub fn set_source(&mut self, source: Source) {
+        if self.cfg.source == source {
+            return;
+        }
+        self.cfg.source = source;
+        self.need_fetch = true;
+        self.last_attempt = None;
+        self.cw_fallback = None;
+        self.save();
+        if source == Source::ChartsWatcher && self.cw_configs.is_empty() && !self.cfg.cw_token.is_empty() {
+            self.list_configs();
+        }
+    }
+
+    /// Write the token and the config id to config.json.
+    pub fn save_data(&mut self) {
+        self.cfg.cw_token = self.cw_token.trim().to_string();
+        self.cfg.cw_config = self.cw_config.trim().to_string();
+        self.cw_token = self.cfg.cw_token.clone();
+        self.cw_config = self.cfg.cw_config.clone();
+        self.cw_test = Some(if self.cfg.cw_config.is_empty() {
+            "Saved. The token is set. Pick a config id next.".to_string()
+        } else {
+            format!("Saved. Config {}.", self.cfg.cw_config)
+        });
+        self.need_fetch = true;
+        self.last_attempt = None;
+        self.save();
+    }
+
+    /// Ask for the saved configs. Uses the field as typed, so Test works
+    /// before Save.
+    pub fn list_configs(&mut self) {
+        if self.cw_listing {
+            return;
+        }
+        let token = self.cw_token.trim().to_string();
+        if token.is_empty() {
+            let reason = "Add a ChartsWatcher token first.".to_string();
+            self.cw_configs_err = Some(reason.clone());
+            self.cw_test = Some(reason);
+            return;
+        }
+        self.cw_listing = true;
+        self.cw_configs_err = None;
+        self.cw_test = Some("Talking to ChartsWatcher\u{2026}".to_string());
+        self.cw_seq += 1;
+        self.cw_pending = self.cw_seq;
+        self.fetcher.configs(
+            self.cw_seq,
+            FeedCfg {
+                feed: Feed::ChartsWatcher,
+                base: cw::BASE.to_string(),
+                token,
+                config: String::new(),
+            },
+        );
+    }
+
+    /// Test connection: the config list proves the token and its scope.
+    pub fn test_connection(&mut self) {
+        self.cw_test = None;
+        self.list_configs();
+    }
+
+    /// Fold the config list in. It stays in memory; a poll never asks for it.
+    pub fn apply_configs(&mut self, result: Result<Vec<CwConfig>, String>) {
+        self.cw_listing = false;
+        match result {
+            Ok(configs) => {
+                self.cw_configs_err = None;
+                self.cw_test = Some(match configs.len() {
+                    1 => "Connected. 1 config found.".to_string(),
+                    n => format!("Connected. {n} configs found."),
+                });
+                if self.cw_config.trim().is_empty()
+                    && let Some(first) = configs.first()
+                {
+                    self.cw_config = first.id.clone();
+                }
+                self.cw_show_list = configs.len() > 1;
+                self.cw_configs = configs;
+            }
+            Err(err) => {
+                let err = self.clean(&err);
+                self.cw_test = Some(err.clone());
+                self.cw_configs_err = Some(err);
+                self.cw_configs.clear();
+                self.cw_show_list = false;
+            }
+        }
+    }
+
+    pub fn pick_config(&mut self, index: usize) {
+        if let Some(config) = self.cw_configs.get(index) {
+            self.cw_config = config.id.clone();
+            self.cw_show_list = false;
+        }
+    }
+
+    /// The saved name of the picked config, when the list knows it.
+    pub fn cw_config_name(&self) -> Option<String> {
+        self.cw_configs
+            .iter()
+            .find(|config| config.id == self.cw_config)
+            .map(|config| config.name.clone())
+    }
+
     /// Tooltip height: the fixed rows, plus one line when after-hours data exists.
     pub fn tooltip_height(&self) -> f32 {
         let spare = self.force_hover.or(self.hover).unwrap_or(0);
@@ -706,7 +889,21 @@ impl App {
 
     pub fn panel_height(&self) -> f32 {
         let note = self.search_note().is_some();
-        crate::ui::panel_height_for(self.entries.len(), self.search_hits.len(), note)
+        crate::ui::panel_height_for(self.entries.len(), self.search_hits.len(), note, self.data_height())
+    }
+
+    /// Height of the Data block, so the window and the renderer agree.
+    pub fn data_height(&self) -> f32 {
+        crate::ui::data_height(self.cw_config_rows(), self.cw_fallback.is_some())
+    }
+
+    /// How many saved configs the dropdown shows at once.
+    pub fn cw_config_rows(&self) -> usize {
+        if self.cw_show_list {
+            self.cw_configs.len().min(5)
+        } else {
+            0
+        }
     }
 
     fn tick(&mut self, ctx: &Context) {

@@ -18,6 +18,14 @@ pub enum WidthMode {
     Fit,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    #[default]
+    Yahoo,
+    ChartsWatcher,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StockCfg {
     pub symbol: String,
@@ -50,6 +58,16 @@ pub struct Config {
     /// The two fields above stay for files written by older versions.
     #[serde(default)]
     pub positions: BTreeMap<String, (f32, f32)>,
+    /// Which feed answers the quotes.
+    #[serde(default)]
+    pub source: Source,
+    /// The ChartsWatcher API token. Kept here, as the user typed it, and only
+    /// ever sent in the `Authorization` header.
+    #[serde(default)]
+    pub cw_token: String,
+    /// The saved stock-info configuration id.
+    #[serde(default)]
+    pub cw_config: String,
 }
 
 impl Default for Config {
@@ -67,6 +85,9 @@ impl Default for Config {
             position: None,
             monitor: None,
             positions: BTreeMap::new(),
+            source: Source::Yahoo,
+            cw_token: String::new(),
+            cw_config: String::new(),
         }
     }
 }
@@ -121,6 +142,8 @@ impl Config {
         if !POLL_CHOICES.contains(&self.poll_secs) {
             self.poll_secs = 2;
         }
+        self.cw_token = self.cw_token.trim().to_string();
+        self.cw_config = self.cw_config.trim().to_string();
         self.stocks.retain(|s| !s.symbol.trim().is_empty());
         for stock in &mut self.stocks {
             stock.symbol = stock.symbol.trim().to_uppercase();

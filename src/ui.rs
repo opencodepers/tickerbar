@@ -1,7 +1,7 @@
 //! Drawing for the bar, the panel and the tooltip, using Meridian tokens.
 
 use crate::app::{App, BAR_H, DETAIL_W, Entry, PANEL_GAP, PANEL_W, PANEL_X};
-use crate::config::POLL_CHOICES;
+use crate::config::{POLL_CHOICES, Source};
 use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
 use eframe::egui::{
@@ -21,11 +21,26 @@ const SETTINGS_H: f32 = 26.0;
 const SETTINGS_GAP: f32 = 12.0;
 const SETTING_ROW_H: f32 = 30.0;
 const FOOTER_H: f32 = 46.0;
+/// One row of the saved-config dropdown.
+const CONFIG_H: f32 = 22.0;
+/// The Test and Save row.
+const BUTTON_H: f32 = 26.0;
 /// Width of the tiny sparkline inside a bar block.
 const SPARK_W: f32 = 40.0;
 
 /// One source of truth for the panel's height, used by the window and the renderer.
-pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool) -> f32 {
+/// Height of the Data block: label, Source, Token, Config, the dropdown,
+/// the buttons, and the fallback line when there is one.
+pub(crate) fn data_height(rows: usize, fallback: bool) -> f32 {
+    SETTINGS_GAP
+        + SETTINGS_H
+        + 3.0 * SETTING_ROW_H
+        + rows as f32 * CONFIG_H
+        + BUTTON_H
+        + if fallback { 16.0 } else { 0.0 }
+}
+
+pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32) -> f32 {
     PANEL_PAD
         + HEADER_H
         + stocks as f32 * ROW_H
@@ -36,6 +51,7 @@ pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool) -> f32 {
         + SETTINGS_GAP
         + SETTINGS_H
         + 5.0 * SETTING_ROW_H
+        + data
         + FOOTER_H
         + PANEL_PAD
 }
@@ -693,6 +709,17 @@ impl App {
                 .unwrap_or_else(|| "fetch failed".to_string());
             txt(&painter, left, y + 14.0, &symbol, theme::f_text(12.5), p.text);
             txt(&painter, left, y + 28.0, name, theme::f_text(11.0), p.muted);
+            // Which feed answered this row: a small mark after the symbol.
+            if let Some(feed) = entry.feed {
+                txt(
+                    &painter,
+                    left + 70.0,
+                    y + 14.0,
+                    feed.mark(),
+                    theme::f_mono(9.5),
+                    p.faint,
+                );
+            }
             txt_r(&painter, right - 82.0, y + 20.0, price, theme::f_mono(11.5), colour);
             if stale && entry.quote.is_some() {
                 painter.circle_filled(pos2(right - 78.0, y + 20.0), 2.0, p.muted);
@@ -926,6 +953,162 @@ impl App {
             self.need_fetch = true;
         }
         y += SETTING_ROW_H;
+        // Data: Yahoo, or ChartsWatcher with a token and a stock-info config.
+        y += SETTINGS_GAP;
+        txt(&painter, left, y + 7.0, "Data", theme::f_label(), p.faint);
+        y += SETTINGS_H;
+        txt(
+            &painter,
+            left,
+            y + SETTING_ROW_H / 2.0,
+            "Source",
+            theme::f_text(11.5),
+            p.muted,
+        );
+        let source_rect = Rect::from_min_size(pos2(right - 190.0, y + 5.0), vec2(190.0, 20.0));
+        let source_pick = segmented(
+            ui,
+            &painter,
+            source_rect,
+            &["Yahoo", "ChartsWatcher"],
+            Some(match self.cfg.source {
+                Source::Yahoo => 0,
+                Source::ChartsWatcher => 1,
+            }),
+            p,
+        );
+        y += SETTING_ROW_H;
+        // Token: masked with dots until the show button is used.
+        txt(&painter, left, y + 14.0, "Token", theme::f_text(11.5), p.muted);
+        let token_rect = Rect::from_min_size(pos2(left + 62.0, y + 3.0), vec2(right - 50.0 - (left + 62.0), 24.0));
+        painter.rect_filled(token_rect, corner(R_MD), p.surface_2);
+        painter.rect_stroke(token_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+        ui.put(
+            token_rect.shrink2(vec2(8.0, 0.0)),
+            egui::TextEdit::singleline(&mut self.cw_token)
+                .frame(egui::Frame::NONE)
+                .font(theme::f_mono(11.0))
+                .text_color(p.text)
+                .password(!self.cw_show_token)
+                .hint_text(egui::RichText::new("paste the API token").color(p.faint))
+                .desired_width(token_rect.width() - 16.0),
+        );
+        let show_rect = Rect::from_min_size(pos2(right - 42.0, y + 4.0), vec2(42.0, 22.0));
+        let show = ui.interact(show_rect, ui.scope_id().with("cw-show"), Sense::click());
+        if show.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        txt_r(
+            &painter,
+            right,
+            y + 15.0,
+            if self.cw_show_token { "hide" } else { "show" },
+            theme::f_mono(10.0),
+            if show.hovered() { p.text } else { p.faint },
+        );
+        if show.clicked() {
+            self.cw_show_token = !self.cw_show_token;
+        }
+        y += SETTING_ROW_H;
+        // Config: the stock-info id, plus a button that fills it from the list.
+        txt(&painter, left, y + 14.0, "Config", theme::f_text(11.5), p.muted);
+        let config_rect = Rect::from_min_size(pos2(left + 62.0, y + 3.0), vec2(right - 58.0 - (left + 62.0), 24.0));
+        painter.rect_filled(config_rect, corner(R_MD), p.surface_2);
+        painter.rect_stroke(
+            config_rect,
+            corner(R_MD),
+            stroke(1.0, p.line_strong),
+            StrokeKind::Inside,
+        );
+        ui.put(
+            config_rect.shrink2(vec2(8.0, 0.0)),
+            egui::TextEdit::singleline(&mut self.cw_config)
+                .frame(egui::Frame::NONE)
+                .font(theme::f_mono(11.0))
+                .text_color(p.text)
+                .hint_text(egui::RichText::new("stock-info id").color(p.faint))
+                .desired_width(config_rect.width() - 16.0),
+        );
+        let list_rect = Rect::from_min_size(pos2(right - 52.0, y + 4.0), vec2(52.0, 22.0));
+        if small_button(
+            ui,
+            &painter,
+            list_rect,
+            if self.cw_listing { "List\u{2026}" } else { "List" },
+            p,
+        ) {
+            self.list_configs();
+        }
+        y += SETTING_ROW_H;
+        // The saved configs, when there is more than one.
+        if self.cw_show_list && !self.cw_configs.is_empty() {
+            let rows: Vec<(usize, String, String)> = self
+                .cw_configs
+                .iter()
+                .take(5)
+                .enumerate()
+                .map(|(index, config)| (index, config.name.clone(), config.id.clone()))
+                .collect();
+            for (index, name, id) in rows {
+                let row = Rect::from_min_size(pos2(left + 62.0, y), vec2(right - (left + 62.0), CONFIG_H));
+                let resp = ui.interact(row, ui.scope_id().with(("cw-config", index)), Sense::click());
+                if resp.hovered() {
+                    painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), R_SM, p.surface_3);
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let picked = id == self.cw_config;
+                let name = truncate(ui, &name, theme::f_text(11.0), row.width() - 80.0);
+                txt(
+                    &painter,
+                    row.left() + 4.0,
+                    y + CONFIG_H / 2.0,
+                    name,
+                    theme::f_text(11.0),
+                    if picked { p.text } else { p.muted },
+                );
+                txt_r(&painter, right, y + CONFIG_H / 2.0, id, theme::f_mono(9.5), p.faint);
+                if resp.clicked() {
+                    self.pick_config(index);
+                }
+                y += CONFIG_H;
+            }
+        }
+        // Test and Save, with one line that says what happened.
+        let test_rect = Rect::from_min_size(pos2(right - 124.0, y + 2.0), vec2(58.0, 22.0));
+        let save_rect = Rect::from_min_size(pos2(right - 60.0, y + 2.0), vec2(60.0, 22.0));
+        if let Some(line) = self.cw_test.clone() {
+            let colour = if self.cw_configs_err.is_some() {
+                p.danger
+            } else {
+                p.faint
+            };
+            let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
+            txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
+        }
+        if small_button(ui, &painter, test_rect, "Test", p) {
+            self.test_connection();
+        }
+        if small_button(ui, &painter, save_rect, "Save", p) {
+            self.save_data();
+        }
+        y += BUTTON_H;
+        if let Some(reason) = self.cw_fallback.clone() {
+            let line = truncate(
+                ui,
+                &format!("Yahoo fallback: {reason}"),
+                theme::f_mono(9.5),
+                right - left,
+            );
+            txt(&painter, left, y + 8.0, line, theme::f_mono(9.5), p.danger);
+            y += 16.0;
+        }
+        if let Some(pick) = source_pick {
+            self.set_source(if pick == 0 {
+                Source::Yahoo
+            } else {
+                Source::ChartsWatcher
+            });
+        }
         if let Some(poll) = poll_change {
             self.set_poll(poll);
         }
@@ -1162,6 +1345,19 @@ fn paint_toggle(painter: &egui::Painter, rect: Rect, on: bool, p: Palette, hover
     painter.rect_filled(rect, corner(9.0), track);
     let knob_x = if on { rect.right() - 9.0 } else { rect.left() + 9.0 };
     painter.circle_filled(pos2(knob_x, rect.center().y), 6.0, p.bg);
+}
+
+/// A small text button in the panel's own style. Returns true when clicked.
+fn small_button(ui: &mut Ui, painter: &egui::Painter, rect: Rect, label: &str, p: Palette) -> bool {
+    let resp = ui.interact(rect, ui.scope_id().with(("small", label)), Sense::click());
+    painter.rect_filled(rect, corner(R_MD), p.surface_2);
+    painter.rect_stroke(rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+    if resp.hovered() {
+        painter.rect_filled(rect, corner(R_MD), p.surface_3);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.text(rect.center(), Align2::CENTER_CENTER, label, theme::f_text(11.0), p.text);
+    resp.clicked()
 }
 
 /// A small segmented control. Returns the picked index.
