@@ -254,6 +254,7 @@ mod app_tests {
             quote_time: 1_797_020_000,
             decimals: 2,
             after: None,
+            candles: vec![price as f32 - 1.0, price as f32],
         }
     }
 
@@ -351,5 +352,237 @@ mod app_tests {
         assert!(app.pulse.is_empty(), "same price does not pulse");
         app.apply_results(vec![("AAPL".into(), Ok(sample("AAPL", 11.0)))], 3.0, Instant::now());
         assert!(app.pulse.contains_key("AAPL"));
+    }
+}
+
+mod proto_tests {
+    use tickerbar::proto::{base64_decode, base64_encode, decode_frame, parse_pricing};
+
+    /// Real frames captured from wss://streamer.finance.yahoo.com/?version=2.
+    const ETH: &str = include_str!("data/stream_eth.json");
+    const BTC: &str = include_str!("data/stream_btc.json");
+
+    #[test]
+    fn eth_frame_decodes_to_the_values_yahoo_sent() {
+        let tick = decode_frame(ETH).expect("ETH frame");
+        assert_eq!(tick.symbol, "ETH-USD");
+        assert!((tick.price - 1477.43).abs() < 0.02, "{}", tick.price);
+        assert_eq!(tick.currency, "USD");
+        assert_eq!(tick.exchange, "CCC");
+        assert!((tick.change.unwrap() - 14.23).abs() < 0.02);
+        assert!((tick.change_pct.unwrap() - 0.97).abs() < 0.02);
+        assert!((tick.day_high.unwrap() - 1493.28).abs() < 0.02);
+        assert!((tick.day_low.unwrap() - 1457.51).abs() < 0.02);
+        assert_eq!(tick.volume, Some(10_979_823_616));
+        assert_eq!(tick.time_secs(), 3_594_321_532);
+        assert!((tick.previous_close().unwrap() - 1463.20).abs() < 0.02);
+    }
+
+    #[test]
+    fn btc_frame_decodes_without_the_json_envelope() {
+        let bare = BTC
+            .split("\"message\":\"")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches("\"}\n")
+            .trim();
+        let tick = decode_frame(bare).expect("BTC frame");
+        assert_eq!(tick.symbol, "BTC-USD");
+        assert!((tick.price - 47725.62).abs() < 0.02, "{}", tick.price);
+        assert_eq!(tick.volume, Some(30_427_762_688));
+        assert!((tick.day_high.unwrap() - 48631.35).abs() < 0.02);
+        assert!((tick.day_low.unwrap() - 47595.43).abs() < 0.02);
+        assert!((tick.change.unwrap() - 79.54).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_frame_without_a_price_is_rejected() {
+        // Field 1 = "AAPL", nothing else.
+        assert!(parse_pricing(b"\x0a\x04AAPL").is_err());
+        // No symbol at all.
+        assert!(parse_pricing(b"\x15\x00\x00\x80\x3f").is_err());
+        assert!(parse_pricing(b"").is_err());
+    }
+
+    #[test]
+    fn base64_round_trips_and_rejects_junk() {
+        let all: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(base64_decode(&base64_encode(&all)).unwrap(), all);
+        assert_eq!(base64_decode("AAEC").unwrap(), vec![0, 1, 2]);
+        assert_eq!(base64_decode("AA==").unwrap(), vec![0]);
+        assert!(base64_decode("***").is_err());
+        assert!(decode_frame("{\"type\":\"pong\"}").is_err());
+        assert!(decode_frame("{\"type\":\"pricing\"}").is_err());
+        assert!(decode_frame("not base64 at all").is_err());
+    }
+}
+
+mod stream_tests {
+    use tickerbar::stream::{MAX_FAILED_CONNECTS, StreamState, reconnect_delay};
+
+    #[test]
+    fn reconnect_backoff_doubles_and_stops_eight_seconds() {
+        assert_eq!(reconnect_delay(1).as_secs(), 1);
+        assert_eq!(reconnect_delay(2).as_secs(), 2);
+        assert_eq!(reconnect_delay(3).as_secs(), 4);
+        assert_eq!(reconnect_delay(4).as_secs(), 8);
+        assert_eq!(reconnect_delay(9).as_secs(), 8);
+        assert_eq!(MAX_FAILED_CONNECTS, 3);
+    }
+
+    #[test]
+    fn states_read_as_plain_english() {
+        assert_eq!(StreamState::Live.label(), "live");
+        assert!(
+            StreamState::Off {
+                reason: "network: refused".into()
+            }
+            .label()
+            .starts_with("off: network")
+        );
+        assert!(StreamState::Connecting { attempt: 2 }.label().contains("2"));
+    }
+}
+
+mod live_data_tests {
+    use tickerbar::app::App;
+    use tickerbar::config::Config;
+    use tickerbar::proto::Pricing;
+
+    fn pricing(symbol: &str, price: f64, change: f64) -> Pricing {
+        Pricing {
+            symbol: symbol.to_string(),
+            price,
+            time_ms: 1_700_000_000_000,
+            currency: "USD".to_string(),
+            exchange: "NMS".to_string(),
+            hours_code: Some(1),
+            kind_code: Some(1),
+            change: Some(change),
+            change_pct: Some(change / (price - change) * 100.0),
+            day_high: Some(price + 1.0),
+            day_low: Some(price - 1.0),
+            volume: Some(1_000),
+            last_size: None,
+            price_hint: None,
+            short_name: Some(symbol.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_tick_before_the_first_poll_keeps_a_real_previous_close() {
+        let mut app = App::with_config(Config::default());
+        app.apply_tick(pricing("AAPL", 200.0, 2.5), 1.0);
+        let quote = app
+            .entries
+            .iter()
+            .find(|e| e.symbol == "AAPL")
+            .and_then(|e| e.quote.as_ref())
+            .expect("quote from a tick");
+        assert_eq!(quote.price, 200.0);
+        assert!((quote.previous_close - 197.5).abs() < 1e-9);
+        assert_eq!(quote.day_high, Some(201.0));
+        assert_eq!(app.stream_ticks, 1);
+        assert_eq!(app.stream_last, Some(("AAPL".to_string(), 1_700_000_000)));
+    }
+
+    #[test]
+    fn a_tick_for_an_unknown_symbol_is_ignored() {
+        let mut app = App::with_config(Config::default());
+        app.apply_tick(pricing("ZZZZ", 10.0, 0.1), 1.0);
+        assert_eq!(app.stream_ticks, 0);
+    }
+
+    #[test]
+    fn typed_symbols_are_recognised_but_words_are_not() {
+        assert!(App::looks_like_symbol("AAPL"));
+        assert!(App::looks_like_symbol("lloy.l"));
+        assert!(App::looks_like_symbol("BTC-USD"));
+        assert!(App::looks_like_symbol("^FTSE"));
+        assert!(!App::looks_like_symbol(""));
+        assert!(!App::looks_like_symbol("too long for a ticker"));
+    }
+
+    #[test]
+    fn a_rate_limit_holds_the_next_poll_off() {
+        let mut app = App::with_config(Config::default());
+        app.now = 5.0;
+        app.rate_limit_until = Some(15.0);
+        assert_eq!(app.poll_wait(), 10.0);
+        app.rate_limit_until = None;
+        assert_eq!(app.poll_wait(), 2.0);
+    }
+
+    #[test]
+    fn a_429_sets_backoff_4_then_8_then_16_then_30() {
+        let mut app = App::with_config(Config::default());
+        for (i, expected) in [4.0, 8.0, 16.0, 30.0, 30.0].iter().enumerate() {
+            app.now = i as f64;
+            let failed = vec![("AAPL".to_string(), Err("HTTP 429: Too Many Requests".to_string()))];
+            app.apply_results(failed, i as f64, std::time::Instant::now());
+            assert_eq!(app.rate_backoff, *expected);
+        }
+        assert_eq!(tickerbar::yahoo::next_backoff(0.0), 4.0);
+        assert!(tickerbar::yahoo::is_rate_limited("HTTP 429: slow down"));
+        assert!(!tickerbar::yahoo::is_rate_limited("HTTP 500: boom"));
+    }
+}
+
+mod chart_tests {
+    use tickerbar::yahoo::{chart_url, parse_chart};
+
+    const AAPL: &str = include_str!("data/chart_aapl.json");
+
+    #[test]
+    fn the_chart_gives_intraday_closes_for_the_sparkline() {
+        let quote = parse_chart(AAPL, 1_797_020_001).expect("AAPL chart");
+        assert!(quote.candles.len() > 100, "{}", quote.candles.len());
+        let last = *quote.candles.last().unwrap() as f64;
+        assert!(
+            (last - quote.price).abs() / quote.price < 0.01,
+            "{last} vs {}",
+            quote.price
+        );
+        assert!(quote.candles.iter().all(|c| c.is_finite() && *c > 0.0));
+    }
+
+    #[test]
+    fn tickers_with_a_suffix_or_a_futures_caret_are_encoded() {
+        assert_eq!(
+            chart_url("LLOY.L"),
+            "https://query1.finance.yahoo.com/v8/finance/chart/LLOY.L?interval=1m&range=1d"
+        );
+        // Yahoo takes the caret literally, so it is left as it is.
+        assert!(chart_url("^FTSE").contains("^FTSE"));
+        assert!(chart_url("BTC-USD").contains("BTC-USD"));
+    }
+}
+
+mod config_monitor_tests {
+    use tickerbar::config::Config;
+
+    #[test]
+    fn the_monitor_size_survives_a_round_trip() {
+        let mut cfg = Config::default();
+        cfg.monitor = Some((1920.0, 1080.0));
+        cfg.position = Some((100.0, 0.0));
+        let back = Config::from_json(&cfg.to_json());
+        assert_eq!(back.monitor, Some((1920.0, 1080.0)));
+        assert_eq!(back.position, Some((100.0, 0.0)));
+    }
+
+    #[test]
+    fn a_bad_monitor_size_is_dropped() {
+        let cfg = Config::from_json(r#"{"monitor": [0.0, 0.0]}"#);
+        assert_eq!(cfg.monitor, None);
+    }
+
+    #[test]
+    fn a_saved_position_is_clamped_into_the_monitor() {
+        let mut cfg = Config::default();
+        cfg.position = Some((5000.0, 4000.0));
+        assert_eq!(cfg.place((1920.0, 1080.0)), (1840.0, 1050.0));
+        cfg.position = Some((-40.0, -10.0));
+        assert_eq!(cfg.place((1920.0, 1080.0)), (0.0, 0.0));
     }
 }
