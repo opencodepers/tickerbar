@@ -132,16 +132,21 @@ frames:
 | --- | --- | --- | --- |
 | 1 | string | symbol, e.g. `BTC-USD` | every frame |
 | 2 | float32 | last price | moves tick by tick |
-| 3 | varint | time, Unix milliseconds | matches the clock |
+| 3 | zigzag varint | time, Unix milliseconds | halved, it lands on the clock |
 | 4 | string | currency, e.g. `USD` | every frame |
 | 5 | string | exchange, e.g. `CCC` | every frame |
 | 6 | varint | raw enum (41 for crypto) | not documented |
 | 7 | varint | raw enum (1 for crypto) | not documented |
 | 8 | float32 | change per cent | moves with the price |
-| 9 | varint | day volume | same value as fields 22/28/29 |
+| 9 | zigzag varint | day volume | halved, it matches the chart volume |
 | 10 | float32 | day high | only moves at a new high |
 | 11 | float32 | day low | only moves at a new low |
 | 12 | float32 | change | is price minus previous close |
+
+The 64-bit fields are zigzag encoded (`sint64`), although the usual published
+schema calls them `int64`. The raw varint of a frame's time is exactly twice the
+clock, and its volume is exactly twice the `v8/chart` volume (15.8B became
+15.2B after halving and the chart said 15.8B). So the decoder halves them.
 
 A tick for a stock with no poll yet still has a real previous close: price minus
 change. Fields 13 (`lastSize`) and 14 (`priceHint`) follow the documented schema
@@ -196,7 +201,7 @@ cargo test
 
 - decoding two real stream frames (ETH-USD and BTC-USD) into symbol, price,
   currency, exchange, change, change per cent, day high/low, volume and time,
-  with the envelope and without it,
+  with the envelope and without it, and the zigzag halving of time and volume,
 - a frame with no price, a frame with no symbol, and junk base64 being rejected,
 - base64 round trip over all 256 byte values,
 - the reconnect delays (1, 2, 4, 8 s) and the 3-connect limit,

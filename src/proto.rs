@@ -93,13 +93,17 @@ pub fn parse_pricing(bytes: &[u8]) -> Result<Pricing, String> {
             0 => {
                 let (value, next) = varint(bytes, i)?;
                 i = next;
+                // The 64-bit fields are zigzag (sint64): the raw varint is twice
+                // the value. A frame's time halved lands on the clock, and its
+                // volume halved matches the chart endpoint's volume. Left as
+                // seen, both would be exactly double.
                 match field {
-                    3 => out.time_ms = value as i64,
+                    3 => out.time_ms = zigzag(value),
                     6 => out.hours_code = Some(value as u8),
                     7 => out.kind_code = Some(value),
-                    9 | 22 => out.volume = Some(value),
-                    13 => out.last_size = Some(value),
-                    14 => out.price_hint = Some(value),
+                    9 | 22 => out.volume = Some(zigzag(value).max(0) as u64),
+                    13 => out.last_size = Some(zigzag(value).max(0) as u64),
+                    14 => out.price_hint = Some(zigzag(value).max(0) as u64),
                     _ => {}
                 }
             }
@@ -150,6 +154,11 @@ pub fn parse_pricing(bytes: &[u8]) -> Result<Pricing, String> {
         out.change_pct = None;
     }
     Ok(out)
+}
+
+/// Undo protobuf zigzag encoding.
+fn zigzag(value: u64) -> i64 {
+    ((value >> 1) as i64) ^ -((value & 1) as i64)
 }
 
 fn varint(bytes: &[u8], mut i: usize) -> Result<(u64, usize), String> {

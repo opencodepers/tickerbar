@@ -373,8 +373,9 @@ mod proto_tests {
         assert!((tick.change_pct.unwrap() - 0.97).abs() < 0.02);
         assert!((tick.day_high.unwrap() - 1493.28).abs() < 0.02);
         assert!((tick.day_low.unwrap() - 1457.51).abs() < 0.02);
-        assert_eq!(tick.volume, Some(10_979_823_616));
-        assert_eq!(tick.time_secs(), 3_594_321_532);
+        // Zigzag: the raw varint is twice the volume.
+        assert_eq!(tick.volume, Some(5_489_911_808));
+        assert_eq!(tick.time_secs(), 1_797_160_766);
         assert!((tick.previous_close().unwrap() - 1463.20).abs() < 0.02);
     }
 
@@ -389,7 +390,7 @@ mod proto_tests {
         let tick = decode_frame(bare).expect("BTC frame");
         assert_eq!(tick.symbol, "BTC-USD");
         assert!((tick.price - 47725.62).abs() < 0.02, "{}", tick.price);
-        assert_eq!(tick.volume, Some(30_427_762_688));
+        assert_eq!(tick.volume, Some(15_213_881_344));
         assert!((tick.day_high.unwrap() - 48631.35).abs() < 0.02);
         assert!((tick.day_low.unwrap() - 47595.43).abs() < 0.02);
         assert!((tick.change.unwrap() - 79.54).abs() < 0.02);
