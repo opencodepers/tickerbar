@@ -863,7 +863,9 @@ impl App {
     /// The longest the note may say "Searching".
     pub const SEARCH_WAIT: f64 = 2.0;
     /// After this, an unanswered Yahoo request is forgotten.
-    pub const SEARCH_ABANDON: f64 = 8.0;
+    pub const SEARCH_ABANDON: f64 = 4.0;
+    /// The whole search must answer within this many seconds.
+    pub const SEARCH_TIMEOUT: f64 = 4.0;
 
     /// Run the search for the current text. The built-in list is matched in
     /// this frame, so `tlsa` finds TSLA with no network at all. Yahoo is asked
@@ -871,8 +873,7 @@ impl App {
     pub fn update_search(&mut self, now: f64) {
         let text = self.add_text.trim().to_string();
         if text.is_empty() {
-            self.search_hits.clear();
-            self.local_hits.clear();
+            // A blank box keeps the last searches on screen.
             self.search_err = None;
             self.search_due = None;
             self.search_picked = 0;
@@ -882,8 +883,20 @@ impl App {
         }
         if text != self.search_query {
             self.search_query = text.clone();
-            self.local_hits = crate::find::search(&text, crate::find::LIMIT);
-            self.search_hits = self.local_hits.clone();
+            let mut local = crate::find::search(&text, crate::find::LIMIT);
+            let added: Vec<(String, String)> = self
+                .entries
+                .iter()
+                .map(|e| (e.symbol.clone(), e.name.clone()))
+                .collect();
+            for hit in crate::find::search_entries(&text, &added, crate::find::LIMIT) {
+                if !local.iter().any(|existing| existing.symbol == hit.symbol) {
+                    local.push(hit);
+                }
+            }
+            local.truncate(crate::find::LIMIT);
+            self.local_hits = local.clone();
+            self.search_hits = local;
             self.search_picked = 0;
             self.search_err = None;
             self.search_due = Some(now + Self::SEARCH_DEBOUNCE);
@@ -954,6 +967,20 @@ impl App {
         true
     }
 
+    /// Commit the search field: a highlighted row, or an exact symbol with no
+    /// round trip to Yahoo. Returns true when something was added.
+    pub fn enter(&mut self) -> bool {
+        if !self.search_hits.is_empty() {
+            return self.add_picked();
+        }
+        let text = self.add_text.trim().to_string();
+        if App::looks_like_symbol(&text) {
+            self.add_symbol(text, String::new());
+            return true;
+        }
+        false
+    }
+
     /// The paste event that arrived this frame. A field with focus must not read
     /// the clipboard on its own: that would paste on every frame.
     pub fn take_paste_event(&mut self) -> Option<String> {
@@ -1019,9 +1046,9 @@ impl App {
         if waiting {
             return Some("Searching".to_string());
         }
-        Some(match crate::suggest::nearest(typed) {
-            Some(symbol) => format!("No match for \u{201c}{typed}\u{201d}, did you mean {symbol}?"),
-            None => format!("No match for \u{201c}{typed}\u{201d}"),
+        Some(match crate::suggest::nearest_few(typed, 3).as_slice() {
+            [] => format!("No match for \u{201c}{typed}\u{201d}"),
+            few => format!("No match for \u{201c}{typed}\u{201d}, did you mean {}?", few.join(", ")),
         })
     }
 

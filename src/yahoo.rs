@@ -37,7 +37,15 @@ pub fn batch_url(symbols: &[String]) -> String {
 }
 
 pub fn search_url(text: &str) -> String {
-    format!("{SEARCH}?q={}&quotesCount=12&newsCount=0&listsCount=0", encode(text))
+    format!("{SEARCH}?q={}&quotes_count=20", encode(text))
+}
+
+/// A client with a 4 s timeout, used for symbol search so it cannot hang.
+pub fn search_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(4))
+        .build()
 }
 
 /// Percent-encode a query part. Symbols and tickers only need the basics.
@@ -174,25 +182,31 @@ pub fn parse_search(body: &str) -> Result<Vec<Hit>, String> {
             .or_else(|| item.get("quoteType"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        // Only instruments that the quote endpoints can price. Crypto belongs
-        // here too: `btc` has to offer BTC-USD.
-        if !kind.is_empty()
-            && !kind.eq_ignore_ascii_case("equity")
-            && !kind.eq_ignore_ascii_case("etf")
-            && !kind.eq_ignore_ascii_case("index")
-            && !kind.eq_ignore_ascii_case("cryptocurrency")
-            && !kind.eq_ignore_ascii_case("currency")
-        {
+        let kind_low = kind.to_lowercase();
+        // Keep equity, ETF, index and crypto. Drop options, futures and the
+        // rest. Crypto is kept only as USD pairs, the ones the sources stream.
+        if kind_low != "equity" && kind_low != "etf" && kind_low != "index" && kind_low != "cryptocurrency" {
             continue;
         }
+        if kind_low == "cryptocurrency" && !symbol.to_uppercase().ends_with("-USD") {
+            continue;
+        }
+        let raw_name = item
+            .get("longname")
+            .or_else(|| item.get("shortname"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let name = if kind_low == "index" && !raw_name.contains('^') {
+            format!("{raw_name} ({symbol})")
+        } else if raw_name.is_empty() {
+            symbol.to_string()
+        } else {
+            raw_name
+        };
         hits.push(Hit {
             symbol: symbol.to_string(),
-            name: item
-                .get("longname")
-                .or_else(|| item.get("shortname"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            name,
             exchange: item
                 .get("exchDisp")
                 .or_else(|| item.get("exchange"))

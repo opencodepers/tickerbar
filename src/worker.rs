@@ -254,7 +254,7 @@ impl Fetcher {
         std::thread::Builder::new()
             .name("tickerbar-search".into())
             .spawn(move || {
-                let agent = yahoo::agent();
+                let agent = yahoo::search_agent();
                 while let Ok((seq, query)) = search_rx.recv() {
                     // A panic must not kill the thread and leave the panel on
                     // "Looking\u{2026}" for ever: the answer always goes back.

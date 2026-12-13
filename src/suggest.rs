@@ -247,7 +247,7 @@ fn token_score(query: &str, token: &str, symbol: bool) -> Option<usize> {
     let close = if symbol {
         (token.chars().count() >= 4 && edits <= 2 && long_query) || (token.chars().count() >= 3 && edits <= 1)
     } else {
-        (token.chars().count() >= 6 && edits <= 2 && long_query) || (token.chars().count() >= 4 && edits == 1)
+        (token.chars().count() >= 5 && edits <= 2 && long_query) || (token.chars().count() >= 4 && edits == 1)
     };
     close.then_some(edits)
 }
@@ -286,17 +286,49 @@ pub fn fuzzy(query: &str, skip: &[String], limit: usize) -> Vec<Hit> {
     scored
         .into_iter()
         .take(limit)
-        .map(|(_, candidate)| Hit {
-            symbol: candidate.symbol.to_string(),
-            name: candidate.name.to_string(),
-            exchange: String::new(),
-            kind: candidate.kind.to_string(),
-            why: Some(CLOSE_MATCH.to_string()),
+        .map(|(_, candidate)| {
+            let name = if candidate.kind == "index" && !candidate.name.contains('^') {
+                format!("{} ({})", candidate.name, candidate.symbol)
+            } else {
+                candidate.name.to_string()
+            };
+            Hit {
+                symbol: candidate.symbol.to_string(),
+                name,
+                exchange: String::new(),
+                kind: candidate.kind.to_string(),
+                why: Some(CLOSE_MATCH.to_string()),
+            }
         })
         .collect()
 }
 
 /// The nearest symbol regardless of the cutoff, for a "did you mean" line.
+pub fn nearest_few(query: &str, n: usize) -> Vec<&'static str> {
+    let query = query.trim().to_lowercase();
+    if query.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut scored: Vec<(usize, &'static str)> = TABLE
+        .iter()
+        .map(|c| {
+            let symbol = c.symbol.to_lowercase();
+            let mut score = distance(&query, &symbol.replace(['-', '.', '=', '^'], ""));
+            for part in words(&symbol).into_iter().chain(words(c.name)) {
+                score = score.min(distance(&query, &part));
+            }
+            (score, c.symbol)
+        })
+        .collect();
+    scored.sort_by_key(|(s, sym)| (*s, *sym));
+    scored
+        .into_iter()
+        .take(n)
+        .filter(|(s, _)| *s <= 4)
+        .map(|(_, sym)| sym)
+        .collect()
+}
+
 pub fn nearest(query: &str) -> Option<&'static str> {
     let query = query.trim().to_lowercase();
     if query.chars().count() < 2 {

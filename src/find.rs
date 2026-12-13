@@ -33,7 +33,7 @@ fn letters(text: &str) -> Vec<char> {
 }
 
 /// Rank one row: lower is better. `None` means it is not a match.
-fn rank(query: &str, ticker: &str, name: &str) -> Option<u32> {
+pub fn rank(query: &str, ticker: &str, name: &str) -> Option<u32> {
     let query = query.to_lowercase();
     let ticker_low = ticker.to_lowercase();
     let name_low = name.to_lowercase();
@@ -68,7 +68,7 @@ fn rank(query: &str, ticker: &str, name: &str) -> Option<u32> {
     }
     if words(&name_low).iter().any(|word| {
         let edits = distance(&query, word);
-        edits <= if word.chars().count() >= 6 { 2 } else { 1 }
+        edits <= if word.chars().count() >= 5 { 2 } else { 1 }
     }) {
         return Some(95 + length);
     }
@@ -91,11 +91,42 @@ pub fn search(query: &str, limit: usize) -> Vec<Hit> {
     found
         .into_iter()
         .take(limit)
-        .map(|(_, ticker, name, kind)| Hit {
-            symbol: ticker.to_string(),
-            name: name.to_string(),
+        .map(|(_, ticker, name, kind)| {
+            let name = if kind == "index" && !name.contains('^') {
+                format!("{name} ({ticker})")
+            } else {
+                name.to_string()
+            };
+            Hit {
+                symbol: ticker.to_string(),
+                name,
+                exchange: String::new(),
+                kind: kind.to_string(),
+                why: None,
+            }
+        })
+        .collect()
+}
+
+/// Search a list of added symbols (symbol, name) with the same ranking.
+pub fn search_entries(query: &str, added: &[(String, String)], limit: usize) -> Vec<Hit> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut found: Vec<(u32, String, String)> = added
+        .iter()
+        .filter_map(|(ticker, name)| rank(query, ticker, name).map(|r| (r, ticker.clone(), name.clone())))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, ticker, name)| Hit {
+            symbol: ticker,
+            name,
             exchange: String::new(),
-            kind: kind.to_string(),
+            kind: String::new(),
             why: None,
         })
         .collect()

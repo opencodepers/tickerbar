@@ -909,15 +909,7 @@ impl App {
             }
         }
         if response.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if self.search_hits.is_empty() {
-                // No row? Then a typed symbol is taken as-is and fetched.
-                if App::looks_like_symbol(&self.add_text) {
-                    let symbol = self.add_text.clone();
-                    self.add_symbol(symbol, String::new());
-                }
-            } else {
-                self.add_picked();
-            }
+            self.enter();
         }
         y += FIELD_H;
         // Search results. The picked row is the one Enter adds.
