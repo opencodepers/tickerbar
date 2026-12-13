@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.6.
+Version 0.1.7. It uses the ChartsWatcher Data API (User ID, API key, one toplist) for prices, and the bar wraps or rolls when many symbols crowd it.
 
 ![The bar](docs/bar-dark.png)
 
