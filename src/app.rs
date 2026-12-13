@@ -242,6 +242,9 @@ pub struct App {
     placed: bool,
     /// True while the tray keeps the bar hidden.
     pub hidden: bool,
+    pub pin_on_top: bool,
+    pub hidden_since: Option<f64>,
+    pub sockets_stopped: bool,
     tray: Option<Tray>,
     fetch_seq: u64,
     fetch_pending: u64,
@@ -254,11 +257,12 @@ impl App {
         theme::install(&cc.egui_ctx);
         let mut app = Self::with_config(Config::load());
         app.persist = true;
+        app.pin_on_top = app.cfg.pin_on_top;
         app.ensure_stream();
         // The notification-area icon: same picture as the window icon. A tray
         // that cannot be made leaves the bar running without one.
         if let Some((width, height, rgba)) = crate::icon::load() {
-            app.tray = Tray::new(&rgba, width, height);
+            app.tray = Tray::new(&rgba, width, height, app.pin_on_top);
         }
         app
     }
@@ -273,30 +277,10 @@ impl App {
         let actions = self.tray.as_mut().map(Tray::poll).unwrap_or_default();
         for action in actions {
             match action {
-                tray::Action::ToggleShow => {
-                    self.hidden = !self.hidden;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(!self.hidden));
-                }
-                tray::Action::Settings => {
-                    self.hidden = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    if !self.panel_open {
-                        self.toggle_panel(self.now);
-                    }
-                }
-                tray::Action::Reload => {
-                    self.last_attempt = None;
-                    self.need_fetch = true;
-                    self.ensure_stream();
-                    if let Some(stream) = &self.stream {
-                        stream.subscribe(&self.symbols());
-                    }
-                }
+                tray::Action::ToggleShow => self.toggle_hidden(ctx),
+                tray::Action::TogglePin => self.toggle_pin(ctx),
                 tray::Action::Quit => {
                     self.save();
-                    // Drop the icon before the window goes, so nothing stays
-                    // behind in the notification area.
                     if let Some(tray) = self.tray.take() {
                         tray.remove();
                     }
@@ -325,6 +309,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(want.0, want.1)));
             }
         }
+        self.apply_pin(ctx);
         self.placed = true;
     }
 
@@ -346,6 +331,7 @@ impl App {
         let cw_user = cfg.cw_user.clone();
         let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
+        let pin_on_top = cfg.pin_on_top;
         Self {
             cfg,
             entries,
@@ -434,6 +420,9 @@ impl App {
             rate_backoff: 0.0,
             placed: false,
             hidden: false,
+            pin_on_top,
+            hidden_since: None,
+            sockets_stopped: false,
             tray: None,
             fetch_seq: 0,
             fetch_pending: 0,
@@ -663,6 +652,79 @@ impl App {
         self.panel_open = false;
         self.confirm_remove = None;
         self.search_due = None;
+    }
+
+    pub fn apply_pin(&self, ctx: &Context) {
+        let level = if self.pin_on_top {
+            egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)
+        } else {
+            egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal)
+        };
+        ctx.send_viewport_cmd(level);
+    }
+
+    pub fn hide(&mut self, ctx: &Context) {
+        if self.hidden {
+            return;
+        }
+        self.hidden = true;
+        self.hidden_since = Some(self.now);
+        self.sockets_stopped = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if let Some(tray) = &mut self.tray {
+            tray.set_show_label(true);
+        }
+        self.save();
+    }
+
+    pub fn show(&mut self, ctx: &Context) {
+        if !self.hidden {
+            return;
+        }
+        self.hidden = false;
+        self.hidden_since = None;
+        self.sockets_stopped = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.resume_sockets();
+        if let Some(tray) = &mut self.tray {
+            tray.set_show_label(false);
+        }
+    }
+
+    pub fn hide_bar(&mut self, ctx: &Context) {
+        self.hide(ctx);
+    }
+
+    pub fn show_bar(&mut self, ctx: &Context) {
+        self.show(ctx);
+    }
+
+    pub fn toggle_hidden(&mut self, ctx: &Context) {
+        if self.hidden {
+            self.show(ctx);
+        } else {
+            self.hide(ctx);
+        }
+    }
+
+    pub fn toggle_pin(&mut self, ctx: &Context) {
+        self.pin_on_top = !self.pin_on_top;
+        self.cfg.pin_on_top = self.pin_on_top;
+        self.apply_pin(ctx);
+        if let Some(tray) = &mut self.tray {
+            tray.set_pin_checked(self.pin_on_top);
+        }
+        self.save();
+    }
+
+    pub fn resume_sockets(&mut self) {
+        self.ensure_stream();
+        if let Some(stream) = &self.stream {
+            stream.subscribe(&self.symbols());
+        }
+        self.ensure_binance_socket();
+        self.ensure_cw_socket();
     }
 
     pub fn apply_theme(&mut self) {
@@ -1544,6 +1606,23 @@ impl App {
         if (self.need_fetch || due) && !self.fetching {
             self.trigger_fetch(now);
         }
+        // While hidden, drop the sockets after about a minute.
+        if self.hidden {
+            if let Some(since) = self.hidden_since
+                && !self.sockets_stopped
+                && now - since > 60.0
+            {
+                self.stream = None;
+                self.stream_state = StreamState::Off {
+                    reason: "hidden".to_string(),
+                };
+                self.binance_socket = None;
+                self.binance_live = binance::State::Off;
+                self.cw_socket = None;
+                self.cw_live = cwlive::State::Off;
+                self.sockets_stopped = true;
+            }
+        }
         self.ingest_stream(now);
         self.update_search(now);
         if let Some((_, at)) = self.confirm_remove
@@ -1552,8 +1631,13 @@ impl App {
             self.confirm_remove = None;
         }
         self.ingest(now, self.now_unix);
-        self.ensure_cw_socket();
-        self.ensure_binance_socket();
+        if !self.hidden || !self.sockets_stopped {
+            self.ensure_cw_socket();
+            self.ensure_binance_socket();
+        }
+        if !self.hidden || !self.sockets_stopped {
+            self.ensure_stream();
+        }
         let live = self.ingest_cw(now, self.now_unix);
         if self.ingest_binance(now, self.now_unix) || live {
             ctx.request_repaint();

@@ -118,6 +118,9 @@ pub struct Config {
     /// The saved stock-info configuration id.
     #[serde(default)]
     pub cw_config: String,
+    /// Keep the bar above other windows.
+    #[serde(default = "default_pin_on_top")]
+    pub pin_on_top: bool,
 }
 
 impl Default for Config {
@@ -139,6 +142,7 @@ impl Default for Config {
             cw_user: String::new(),
             cw_key: String::new(),
             cw_config: String::new(),
+            pin_on_top: true,
         }
     }
 }
@@ -267,6 +271,10 @@ impl Config {
         }
         std::fs::write(path, cfg.to_json()).is_ok()
     }
+}
+
+fn default_pin_on_top() -> bool {
+    true
 }
 
 fn dir() -> Option<PathBuf> {

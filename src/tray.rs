@@ -4,48 +4,41 @@
 /// What the user asked for in the tray menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Show the bar, or hide it when it is already up.
+    /// Show the bar, or hide it when it is already visible.
     ToggleShow,
-    /// Show the bar and open the settings panel.
-    Settings,
-    /// Fetch again and reconnect the stream.
-    Reload,
-    /// Save, remove the icon and close the process.
+    /// Pin the bar on top, or let it go behind other windows.
+    TogglePin,
+    /// Save and exit.
     Quit,
 }
 
 #[cfg(windows)]
 mod imp {
     use super::Action;
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
     pub struct Tray {
         icon: TrayIcon,
         show: MenuItem,
-        settings: MenuItem,
-        reload: MenuItem,
+        pin: CheckMenuItem,
         quit: MenuItem,
     }
 
     impl Tray {
-        /// Build the icon and its menu. Returns `None` when the shell refuses
-        /// the icon, so a tray problem never stops the bar from running.
-        pub fn new(rgba: &[u8], width: u32, height: u32) -> Option<Self> {
+        /// Build the icon and its menu.
+        pub fn new(rgba: &[u8], width: u32, height: u32, pinned: bool) -> Option<Self> {
             let pixels = rgba.to_vec();
             let built = std::panic::catch_unwind(move || -> Result<Self, String> {
                 let icon = Icon::from_rgba(pixels, width, height).map_err(|err| err.to_string())?;
                 let menu = Menu::new();
-                let show = MenuItem::new("Show / Hide the bar", true, None);
-                let settings = MenuItem::new("Settings…", true, None);
-                let reload = MenuItem::new("Reload quotes", true, None);
-                let separator = PredefinedMenuItem::separator();
-                let quit = MenuItem::new("Quit Tickerbar", true, None);
+                let show = MenuItem::new("Hide bar", true, None);
+                let pin = CheckMenuItem::new("Pin on top", true, pinned, None);
+                let quit = MenuItem::new("Quit", true, None);
                 for item in [
                     menu.append(&show),
-                    menu.append(&settings),
-                    menu.append(&reload),
-                    menu.append(&separator),
+                    menu.append(&pin),
+                    menu.append(&PredefinedMenuItem::separator()),
                     menu.append(&quit),
                 ] {
                     item.map_err(|err| err.to_string())?;
@@ -56,13 +49,7 @@ mod imp {
                     .with_icon(icon)
                     .build()
                     .map_err(|err| err.to_string())?;
-                Ok(Self {
-                    icon,
-                    show,
-                    settings,
-                    reload,
-                    quit,
-                })
+                Ok(Self { icon, show, pin, quit })
             });
             match built {
                 Ok(Ok(tray)) => Some(tray),
@@ -77,25 +64,40 @@ mod imp {
                 let id = event.id();
                 if id == self.show.id() {
                     actions.push(Action::ToggleShow);
-                } else if id == self.settings.id() {
-                    actions.push(Action::Settings);
-                } else if id == self.reload.id() {
-                    actions.push(Action::Reload);
+                } else if id == self.pin.id() {
+                    actions.push(Action::TogglePin);
                 } else if id == self.quit.id() {
                     actions.push(Action::Quit);
                 }
             }
             while let Ok(event) = TrayIconEvent::receiver().try_recv() {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    actions.push(Action::ToggleShow);
+                match event {
+                    TrayIconEvent::DoubleClick { .. } => actions.push(Action::ToggleShow),
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } => {}
+                    _ => {}
                 }
             }
             actions
+        }
+
+        /// Update the show/hide label to match the bar's state.
+        pub fn set_show_label(&mut self, hidden: bool) {
+            let text = if hidden { "Show bar" } else { "Hide bar" };
+            self.show.set_text(text);
+        }
+
+        /// Update the pin check mark.
+        pub fn set_pin_checked(&mut self, pinned: bool) {
+            self.pin.set_checked(pinned);
+        }
+
+        /// The label the show item would carry for a given state.
+        pub fn show_label(hidden: bool) -> &'static str {
+            if hidden { "Show bar" } else { "Hide bar" }
         }
 
         /// Remove the icon from the notification area now.
@@ -113,12 +115,20 @@ mod imp {
     pub struct Tray(());
 
     impl Tray {
-        pub fn new(_rgba: &[u8], _width: u32, _height: u32) -> Option<Self> {
+        pub fn new(_rgba: &[u8], _width: u32, _height: u32, _pinned: bool) -> Option<Self> {
             None
         }
 
         pub fn poll(&mut self) -> Vec<Action> {
             Vec::new()
+        }
+
+        pub fn set_show_label(&mut self, _hidden: bool) {}
+
+        pub fn set_pin_checked(&mut self, _pinned: bool) {}
+
+        pub fn show_label(hidden: bool) -> &'static str {
+            if hidden { "Show bar" } else { "Hide bar" }
         }
 
         pub fn remove(self) {}
