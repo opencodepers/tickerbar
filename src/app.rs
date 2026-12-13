@@ -62,6 +62,92 @@ pub fn snap_to_edges(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), t
     snap_position(pos, monitor, window, threshold)
 }
 
+/// The facts a symbol block can show, in the order the chooser lists them.
+pub const FIELDS: &[&str] = &[
+    "symbol",
+    "price",
+    "change",
+    "change_pct",
+    "day_high",
+    "day_low",
+    "open",
+    "previous_close",
+    "volume",
+    "market_cap",
+    "bid",
+    "ask",
+    "currency",
+];
+
+/// Fixed display width of one field, so a block stays the same size when a
+/// value changes (e.g. 9.99 to 10.01).
+pub fn field_width(field: &str) -> f32 {
+    match normalise_field(field).as_str() {
+        "symbol" => 52.0,
+        "price" => 62.0,
+        "change" => 52.0,
+        "change_pct" => 58.0,
+        "day_high" | "day_low" | "open" | "previous_close" => 62.0,
+        "volume" => 52.0,
+        "market_cap" => 62.0,
+        "bid" | "ask" => 62.0,
+        "currency" => 36.0,
+        _ => 48.0,
+    }
+}
+
+pub fn normalise_field(field: &str) -> String {
+    field
+        .trim()
+        .to_lowercase()
+        .replace(' ', "_")
+        .replace("per_cent", "pct")
+        .replace("change_percent", "change_pct")
+        .replace("last_price", "price")
+        .replace("day high", "day_high")
+        .replace("day low", "day_low")
+        .replace("previous close", "previous_close")
+        .replace("market cap", "market_cap")
+}
+
+/// Read one field from an entry. A source that lacks it reads "--".
+pub fn field_text(entry: &Entry, field: &str) -> String {
+    let f = normalise_field(field);
+    match (f.as_str(), &entry.quote) {
+        ("symbol", _) => entry.symbol.clone(),
+        (_, None) => "--".to_string(),
+        ("price", Some(q)) => q.price_str(),
+        ("change", Some(q)) => q.change_str(),
+        ("change_pct", Some(q)) => q.pct_str(),
+        ("day_high", Some(q)) => q
+            .day_high
+            .map(|v| crate::model::fmt_price(v, q.decimals))
+            .unwrap_or_else(|| "--".to_string()),
+        ("day_low", Some(q)) => q
+            .day_low
+            .map(|v| crate::model::fmt_price(v, q.decimals))
+            .unwrap_or_else(|| "--".to_string()),
+        ("open", Some(q)) => q
+            .open
+            .map(|v| crate::model::fmt_price(v, q.decimals))
+            .unwrap_or_else(|| "--".to_string()),
+        ("previous_close", Some(q)) => crate::model::fmt_price(q.previous_close, q.decimals),
+        ("volume", Some(q)) => q
+            .volume
+            .map(crate::model::fmt_volume)
+            .unwrap_or_else(|| "--".to_string()),
+        ("currency", Some(q)) => {
+            if q.currency.is_empty() {
+                "--".to_string()
+            } else {
+                q.currency.clone()
+            }
+        }
+        ("market_cap" | "bid" | "ask", _) => "--".to_string(),
+        _ => "--".to_string(),
+    }
+}
+
 pub fn snap_position(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), threshold: f32) -> (f32, f32) {
     (
         snap_edge(pos.0, 0.0, monitor.0, window.0, threshold),
@@ -313,7 +399,7 @@ impl App {
         self.placed = true;
     }
 
-    pub fn with_config(cfg: Config) -> Self {
+    pub fn with_config(mut cfg: Config) -> Self {
         let entries = cfg
             .stocks
             .iter()
@@ -332,6 +418,15 @@ impl App {
         let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
         let pin_on_top = cfg.pin_on_top;
+        if cfg.fields.is_empty() {
+            cfg.fields = crate::config::default_fields();
+        }
+        if !cfg.fields.iter().any(|f| f == "symbol") {
+            cfg.fields.insert(0, "symbol".to_string());
+        }
+        if !cfg.fields.iter().any(|f| f == "price") {
+            cfg.fields.insert(1.min(cfg.fields.len()), "price".to_string());
+        }
         Self {
             cfg,
             entries,

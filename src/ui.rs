@@ -502,8 +502,15 @@ impl App {
             stale: bool,
             candles: Vec<f32>,
             width: f32,
+            fields: Vec<String>,
+            values: Vec<String>,
         }
         let gap = 7.0;
+        let fields: Vec<String> = if self.cfg.fields.is_empty() {
+            crate::config::default_fields()
+        } else {
+            self.cfg.fields.clone()
+        };
         let mut pieces: Vec<Piece> = Vec::with_capacity(self.entries.len());
         for index in 0..self.entries.len() {
             let entry = &self.entries[index];
@@ -520,25 +527,17 @@ impl App {
                 ),
                 None => ("fetch failed".to_string(), String::new(), String::new(), None),
             };
-            let sym_w = Self::text_width(ui, &symbol, theme::f_symbol());
-            let price_w = Self::text_width(ui, &price, theme::f_price());
-            let change_w = if change.is_empty() {
-                0.0
-            } else {
-                Self::text_width(ui, &change, theme::f_change())
-            };
-            let pct_w = if pct.is_empty() {
-                0.0
-            } else {
-                Self::text_width(ui, &pct, theme::f_change())
-            };
-            let after_w = after
-                .as_ref()
-                .map(|text| Self::text_width(ui, text, theme::f_after()) + 6.0)
-                .unwrap_or(0.0);
+            let values: Vec<String> = fields.iter().map(|f| crate::app::field_text(entry, f)).collect();
             let candles: Vec<f32> = entry.quote.as_ref().map(|q| q.candles.clone()).unwrap_or_default();
             let spark_extra = if candles.len() >= 2 { SPARK_W + 8.0 } else { 0.0 };
-            let width = sym_w + gap + price_w + gap + change_w + 5.0 + pct_w + after_w + 26.0 + spark_extra;
+            let mut width = 0.0f32;
+            for (i, f) in fields.iter().enumerate() {
+                if i > 0 {
+                    width += gap;
+                }
+                width += crate::app::field_width(f);
+            }
+            width += 26.0 + spark_extra;
             pieces.push(Piece {
                 symbol,
                 price,
@@ -550,6 +549,8 @@ impl App {
                 stale,
                 candles,
                 width,
+                fields: fields.clone(),
+                values,
             });
         }
         let widths: Vec<f32> = pieces.iter().map(|piece| piece.width).collect();
@@ -655,66 +656,39 @@ impl App {
             let limit = block.right() - 3.0;
             let full = block.width() >= piece.width - 0.5;
             let mut tx = block.left();
-            let sym_w = Self::text_width(ui, &piece.symbol, theme::f_symbol());
-            let symbol = if tx + sym_w <= limit {
-                piece.symbol.clone()
-            } else {
-                truncate(ui, &piece.symbol, theme::f_symbol(), limit - tx).to_string()
-            };
-            txt(&strip_painter, tx, cy, &symbol, theme::f_symbol(), p.text);
-            tx += sym_w + gap;
-            let price_w = Self::text_width(ui, &piece.price, theme::f_price());
-            let price = if tx + price_w <= limit {
-                piece.price.clone()
-            } else {
-                truncate(ui, &piece.price, theme::f_price(), limit - tx).to_string()
-            };
-            txt(
-                &strip_painter,
-                tx,
-                cy + 0.5,
-                &price,
-                theme::f_price(),
-                if piece.has_quote { piece.colour } else { p.danger },
-            );
-            tx += price_w;
-            if !piece.change.is_empty() {
-                let change_w = Self::text_width(ui, &piece.change, theme::f_change());
-                let pct_w = Self::text_width(ui, &piece.pct, theme::f_change());
-                if tx + gap + change_w + 5.0 + pct_w <= limit {
+            for (i, field) in piece.fields.iter().enumerate() {
+                if i > 0 {
                     tx += gap;
-                    txt(
-                        &strip_painter,
-                        tx,
-                        cy + 0.5,
-                        &piece.change,
-                        theme::f_change(),
-                        piece.colour,
-                    );
-                    tx += change_w + 5.0;
-                    txt(
-                        &strip_painter,
-                        tx,
-                        cy + 0.5,
-                        &piece.pct,
-                        theme::f_change(),
-                        piece.colour,
-                    );
-                    tx += pct_w;
                 }
-            }
-            if let Some(after) = &piece.after {
-                let after_w = Self::text_width(ui, after, theme::f_after());
-                if tx + 6.0 + after_w <= limit {
-                    txt(
-                        &strip_painter,
-                        tx + 6.0,
-                        cy + 0.5,
-                        after,
-                        theme::f_after(),
-                        piece.colour,
-                    );
+                let f = crate::app::normalise_field(field);
+                let value = piece.values.get(i).cloned().unwrap_or_else(|| "--".to_string());
+                let fw = crate::app::field_width(field);
+                let font = match f.as_str() {
+                    "symbol" => theme::f_symbol(),
+                    "price" | "day_high" | "day_low" | "open" | "previous_close" | "bid" | "ask" => theme::f_price(),
+                    "change" | "change_pct" => theme::f_change(),
+                    "currency" => theme::f_after(),
+                    _ => theme::f_text(11.0),
+                };
+                let colour = match f.as_str() {
+                    "symbol" => p.text,
+                    "price" => {
+                        if piece.has_quote {
+                            piece.colour
+                        } else {
+                            p.danger
+                        }
+                    }
+                    "change" | "change_pct" => piece.colour,
+                    _ => p.muted,
+                };
+                let right_aligned = !matches!(f.as_str(), "symbol" | "currency");
+                let tw = Self::text_width(ui, &value, font.clone());
+                let draw_x = if right_aligned { (tx + fw - tw).max(tx) } else { tx };
+                if draw_x + tw <= limit {
+                    txt(&strip_painter, draw_x, cy + 0.5, &value, font, colour);
                 }
+                tx += fw;
             }
             if full && piece.candles.len() >= 2 {
                 let spark = Rect::from_min_size(pos2(block.right() - 22.0 - SPARK_W, cy - 6.0), vec2(SPARK_W, 12.0));

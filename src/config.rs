@@ -121,6 +121,9 @@ pub struct Config {
     /// Keep the bar above other windows.
     #[serde(default = "default_pin_on_top")]
     pub pin_on_top: bool,
+    /// Which facts each symbol shows, in order.
+    #[serde(default = "default_fields", alias = "display_fields", alias = "visible_fields")]
+    pub fields: Vec<String>,
 }
 
 impl Default for Config {
@@ -143,6 +146,7 @@ impl Default for Config {
             cw_key: String::new(),
             cw_config: String::new(),
             pin_on_top: true,
+            fields: default_fields(),
         }
     }
 }
@@ -275,6 +279,10 @@ impl Config {
 
 fn default_pin_on_top() -> bool {
     true
+}
+
+pub fn default_fields() -> Vec<String> {
+    vec!["symbol".to_string(), "price".to_string()]
 }
 
 fn dir() -> Option<PathBuf> {
