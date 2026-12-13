@@ -20,5 +20,7 @@ pub mod theme;
 pub mod tray;
 pub mod ui;
 pub mod universe;
+#[cfg(windows)]
+pub mod winhit;
 pub mod worker;
 pub mod yahoo;

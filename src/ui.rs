@@ -1,8 +1,8 @@
 //! Drawing for the bar, the strip and the panel, using Meridian tokens.
 
-use crate::app::{App, Entry, PANEL_GAP, PANEL_X};
+use crate::app::{App, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
 use crate::config::{POLL_CHOICES, Source, WidthMode};
-use crate::model::{fmt_local, fmt_local_now, fmt_local_time};
+use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -120,7 +120,192 @@ fn stroke(width: f32, color: Color32) -> Stroke {
 }
 
 impl App {
-    /// The footer's stream line: a dot and one short sentence.
+    /// A larger card for one stock: the sparkline, day range, open, volume and
+    /// previous close. Opened by clicking a block, closed by Esc or another click.
+    pub(crate) fn detail_card(&mut self, ui: &mut Ui, _ctx: &egui::Context, index: usize) {
+        let p = self.palette;
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        let full = ui.max_rect();
+        let block_x = self
+            .block_rects
+            .get(index)
+            .map(|r| r.left())
+            .unwrap_or(full.left() + 60.0);
+        let x = block_x.min(full.right() - DETAIL_W - 6.0).max(full.left() + 6.0);
+        let rect = Rect::from_min_size(
+            pos2(x, self.bar_height() + PANEL_GAP),
+            vec2(DETAIL_W, self.detail_height()),
+        );
+        self.detail_rect = Some(rect);
+        let frame = ui.painter().with_clip_rect(full);
+        frame.rect_filled(rect, corner(R_LG), p.surface_2);
+        frame.rect_stroke(rect, corner(R_LG), stroke(1.0, p.line), StrokeKind::Inside);
+        let painter = ui.painter().with_clip_rect(rect.shrink(1.5));
+        // Clicks on the card itself must not fall through to the bar.
+        let _ = ui.interact(rect, ui.scope_id().with("detail-bg"), Sense::click());
+        let left = rect.left() + PAD;
+        let right = rect.right() - PAD;
+        let colour = self.quote_color(entry);
+        let mut y = rect.top() + 14.0;
+        txt(&painter, left, y, &entry.symbol, theme::f_text(13.0), p.text);
+        txt_r(
+            &painter,
+            right,
+            y,
+            entry
+                .quote
+                .as_ref()
+                .map(|q| q.market_state.label().to_uppercase())
+                .unwrap_or_default(),
+            theme::f_label(),
+            p.faint,
+        );
+        y += 17.0;
+        let name = truncate(ui, &entry.name, theme::f_text(11.0), right - left);
+        txt(&painter, left, y, name, theme::f_text(11.0), p.muted);
+        y += 24.0;
+        let (price, change, pct, currency, exchange, quote_time) = match &entry.quote {
+            Some(q) => (
+                q.price_str(),
+                q.change_str(),
+                q.pct_str(),
+                q.currency.clone(),
+                q.exchange.clone(),
+                fmt_local(q.quote_time),
+            ),
+            None => (
+                "fetch failed".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                "—".to_string(),
+            ),
+        };
+        txt(
+            &painter,
+            left,
+            y,
+            &price,
+            theme::f_mono(23.0),
+            if entry.quote.is_some() { colour } else { p.danger },
+        );
+        if !currency.is_empty() {
+            let price_w = Self::text_width(ui, &price, theme::f_mono(23.0));
+            txt(
+                &painter,
+                left + price_w + 6.0,
+                y + 4.0,
+                &currency,
+                theme::f_label(),
+                p.faint,
+            );
+        }
+        if !change.is_empty() {
+            let text = format!("{change}  {pct}");
+            txt_r(&painter, right, y + 1.0, text, theme::f_mono(12.5), colour);
+        }
+        y += 26.0;
+        let spark = Rect::from_min_size(pos2(left, y), vec2(right - left, 62.0));
+        match entry.quote.as_ref().map(|q| q.candles.as_slice()) {
+            Some(candles) if candles.len() >= 2 => sparkline(&painter, spark, candles, colour, 1.4),
+            _ => txt(
+                &painter,
+                left,
+                spark.center().y,
+                "No intraday candle data yet",
+                theme::f_label(),
+                p.faint,
+            ),
+        }
+        y = spark.bottom() + 12.0;
+        painter.rect_filled(Rect::from_min_size(pos2(left, y), vec2(right - left, 1.0)), 0.0, p.line);
+        y += 8.0;
+        let rows: [(&str, String); 6] = [
+            (
+                "Day range",
+                match entry.quote.as_ref() {
+                    Some(q) => match (q.day_low, q.day_high) {
+                        (Some(low), Some(high)) => format!(
+                            "{} – {}",
+                            crate::model::fmt_price(low, q.decimals),
+                            crate::model::fmt_price(high, q.decimals)
+                        ),
+                        _ => "—".to_string(),
+                    },
+                    None => "—".to_string(),
+                },
+            ),
+            (
+                "Open",
+                entry
+                    .quote
+                    .as_ref()
+                    .and_then(|q| q.open.map(|v| crate::model::fmt_price(v, q.decimals)))
+                    .unwrap_or_else(|| "—".to_string()),
+            ),
+            (
+                "Previous close",
+                entry
+                    .quote
+                    .as_ref()
+                    .map(|q| crate::model::fmt_price(q.previous_close, q.decimals))
+                    .unwrap_or_else(|| "—".to_string()),
+            ),
+            (
+                "Volume",
+                entry
+                    .quote
+                    .as_ref()
+                    .and_then(|q| q.volume)
+                    .map(fmt_volume)
+                    .unwrap_or_else(|| "—".to_string()),
+            ),
+            (
+                "Exchange",
+                if exchange.is_empty() {
+                    "—".to_string()
+                } else {
+                    exchange
+                },
+            ),
+            ("Last quote", quote_time),
+        ];
+        for (label, value) in rows {
+            txt(&painter, left, y + 7.0, label.to_uppercase(), theme::f_label(), p.faint);
+            txt_r(&painter, right, y + 7.0, value, theme::f_mono(10.5), p.text);
+            y += 19.0;
+        }
+        if let (Some(after), Some(text)) = (
+            entry.quote.as_ref().and_then(|q| q.after.as_ref()),
+            entry.quote.as_ref().and_then(|q| q.after_str()),
+        ) {
+            let colour = if after.change > 0.0 {
+                p.success
+            } else if after.change < 0.0 {
+                p.danger
+            } else {
+                p.muted
+            };
+            txt(
+                &painter,
+                left,
+                y + 7.0,
+                after.session.label().to_uppercase(),
+                theme::f_label(),
+                p.faint,
+            );
+            txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
+        }
+        let (dot, text) = self.stream_line();
+        painter.circle_filled(pos2(left + 3.0, y + 8.0), 3.0, dot);
+        let line = truncate(ui, &text, theme::f_mono(10.0), right - left - 12.0);
+        txt(&painter, left + 12.0, y + 8.0, line, theme::f_mono(10.0), p.muted);
+    }
+
+    /// The footer.s stream line: a dot and one short sentence.
     fn stream_line(&self) -> (Color32, String) {
         let p = self.palette;
         if self.stream_state.is_live() {
@@ -158,17 +343,21 @@ impl App {
         }
     }
 
-    /// Blend the value colour back to normal after a change (180 ms pulse).
+    /// Flash green on an up tick, red on a down tick, fading back over ~0.6 s.
     fn pulsed(&self, symbol: &str, base: Color32) -> Color32 {
         let Some(pulse) = self.pulse.get(symbol) else {
             return base;
         };
         let age = self.now - pulse.start;
-        if age >= theme::DUR_2 {
+        if age >= 0.6 {
             return base;
         }
-        let t = theme::ease_out((age / theme::DUR_2) as f32);
-        let flash = theme::mix(base, self.palette.text, 0.85);
+        let t = theme::ease_out((age / 0.6) as f32);
+        let flash = if pulse.up {
+            self.palette.success
+        } else {
+            self.palette.danger
+        };
         theme::mix(flash, base, t)
     }
 
@@ -283,6 +472,8 @@ impl App {
             }
         }
         self.bar_rows = strip.rows;
+        self.clock_rect = strip.clock;
+        self.refresh_rect = strip.refresh;
         let bar = Rect::from_min_size(full.min, vec2(full.width(), strip.height()));
         let painter = ui.painter().with_clip_rect(bar);
         painter.rect_filled(bar, 0.0, p.bg);
@@ -324,7 +515,7 @@ impl App {
         }
         // Blocks, clipped to the strip: nothing reaches the clock.
         self.block_rects.clear();
-        let mut picked: Option<usize> = None;
+        let mut detail_pick: Option<usize> = None;
         let strip_clip = Rect::from_min_size(
             pos2(strip.area.left(), bar.top()),
             vec2(strip.area.width(), strip.height()),
@@ -339,15 +530,18 @@ impl App {
             }
             if hover.clicked() {
                 child_click = true;
-                picked = Some(index);
+                detail_pick = Some(index);
+            }
+            let card_open = self.panel_open || self.detail.is_some();
+            if hover.hovered() && !card_open {
+                self.hover = Some(index);
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if self.selected == Some(index) {
                 painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_3);
             }
-            if hover.hovered() {
-                self.hover = Some(index);
+            if hover.hovered() && !card_open {
                 painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             // Each piece is measured before it is drawn: a block that is
             // narrower than its content shows a prefix with an ellipsis, and
@@ -426,8 +620,15 @@ impl App {
             self.block_rects.push(block);
         }
         // A click on a block only selects it: no popup, no second window.
-        if let Some(index) = picked {
+        if let Some(index) = detail_pick {
             self.selected = Some(index);
+            self.toggle_detail(index);
+        }
+        // The detail card sits under the bar when one is open.
+        if self.detail.is_some() && !self.panel_open {
+            if let Some(index) = self.detail {
+                self.detail_card(ui, ctx, index);
+            }
         }
         // Divider, refresh and the clock's own slot, measured from its text.
         Self::paint_divider(&painter, strip.divider_x, bar.center().y, p.line_strong);
@@ -546,14 +747,15 @@ impl App {
         let p = self.palette.faded(eased);
         let full = ui.max_rect();
         let bar = Rect::from_min_size(full.min, vec2(full.width(), self.bar_height()));
+        self.bar_rect = bar;
         // A narrow window gets a narrow panel, never one cut at the right edge.
         let panel_w = self.panel_w.min(full.width() - PANEL_X * 2.0).max(240.0);
         let panel = Rect::from_min_size(
             pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
             vec2(panel_w, height),
         );
+        self.panel_rect = if self.panel_open { Some(panel) } else { None };
         let frame = ui.painter().with_clip_rect(full);
-        shadow(&frame, panel, p, self.cfg.theme);
         frame.rect_filled(panel, corner(R_LG), p.surface);
         // The panel keeps a click from falling through to the bar. It is
         // registered BEFORE the controls: egui gives the click to the widget
@@ -723,6 +925,7 @@ impl App {
         let picked = self.search_picked.min(hits.len().saturating_sub(1));
         if !hits.is_empty() {
             y += 6.0;
+            let dropdown_top = y;
             for (index, hit) in hits.iter().enumerate() {
                 let row = Rect::from_min_size(pos2(left - 6.0, y), vec2(right - left + 12.0, HIT_H));
                 let resp = ui.interact(
@@ -773,6 +976,9 @@ impl App {
                 }
                 y += HIT_H;
             }
+            self.dropdown_rect = Some(Rect::from_min_max(pos2(left - 6.0, dropdown_top), pos2(right + 6.0, y)));
+        } else {
+            self.dropdown_rect = None;
         }
         if let Some(note) = self.search_note() {
             let colour = if self.search_err.is_some() { p.danger } else { p.faint };
@@ -1150,10 +1356,7 @@ fn txt_r(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: Fon
 fn text_field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, password: bool, p: Palette) -> Response {
     let centre = rect.center();
     let size = vec2(rect.width().max(1.0), 18.0);
-    let inner = Rect::from_min_size(
-        pos2((centre.x - size.x / 2.0).round(), (centre.y - size.y / 2.0).round()),
-        size,
-    );
+    let inner = Rect::from_min_size(pos2(centre.x - size.x / 2.0, centre.y - size.y / 2.0), size);
     ui.put(
         inner,
         egui::TextEdit::singleline(value)

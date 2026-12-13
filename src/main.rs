@@ -42,6 +42,8 @@ fn main() {
         app.debug_input = debug_input;
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
+    #[cfg(windows)]
+    tickerbar::winhit::install();
     if let Err(err) = eframe::run_native("Tickerbar", options, Box::new(build)) {
         eprintln!("Tickerbar could not start: {err}");
         std::process::exit(1);

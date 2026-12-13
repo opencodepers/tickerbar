@@ -62,13 +62,14 @@ fn main() {
             let mut stocks: Option<Vec<String>> = None;
             let mut skip = false;
             let mut size = None;
+            let mut scale = 2.0f32;
             for arg in &args[1..] {
                 if skip {
                     skip = false;
                     continue;
                 }
                 match arg.as_str() {
-                    "--width" | "--panel-width" | "--canvas" | "--symbols" => skip = true,
+                    "--width" | "--panel-width" | "--canvas" | "--symbols" | "--scale" => skip = true,
                     "--panel" => panel = true,
                     "--light" => light = true,
                     "--debug-input" => debug = true,
@@ -95,6 +96,9 @@ fn main() {
                                 .collect()
                         });
                     }
+                    "--scale" => {
+                        scale = iter.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
+                    }
                     _ => {}
                 }
             }
@@ -107,7 +111,7 @@ fn main() {
                 );
                 std::process::exit(2);
             };
-            std::process::exit(render_shot(&path, panel, light, debug, width, canvas, stocks));
+            std::process::exit(render_shot(&path, panel, light, debug, width, canvas, stocks, scale));
         }
         "-h" | "--help" => usage(),
         other => {
@@ -348,6 +352,7 @@ fn render_shot(
     panel_w: f32,
     canvas: f32,
     stocks: Option<Vec<String>>,
+    scale: f32,
 ) -> i32 {
     let mut cfg = Config::load();
     if light {
@@ -415,7 +420,7 @@ fn render_shot(
     } else {
         app.bar_height()
     };
-    match shot::render_png(&mut app, std::path::Path::new(path), canvas, height) {
+    match shot::render_png(&mut app, std::path::Path::new(path), canvas, height, scale) {
         Ok(()) => {
             println!("wrote {path}");
             0

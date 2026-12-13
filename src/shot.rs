@@ -34,8 +34,8 @@ pub fn bar_rows(app: &mut App, width: f32) -> usize {
 
 /// Render three frames (so fonts and the panel's animation settle) and write
 /// the last one to `path`, on a neutral backdrop.
-pub fn render_png(app: &mut App, path: &Path, width: f32, height: f32) -> Result<(), String> {
-    let ppp = 2.0;
+pub fn render_png(app: &mut App, path: &Path, width: f32, height: f32, ppp: f32) -> Result<(), String> {
+    let ppp = if ppp > 0.0 { ppp } else { 2.0 };
     let backdrop = Color32::from_rgb(0x2E, 0x32, 0x38);
     let ctx = egui::Context::default();
     crate::theme::install(&ctx);

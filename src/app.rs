@@ -10,7 +10,7 @@ use crate::stream::{Stream, StreamEvent, StreamState};
 use crate::theme::{self, Palette};
 use crate::tray::{self, Tray};
 use crate::worker::{Feed, FeedCfg, Fetcher, QuoteResult};
-use crate::yahoo::Hit;
+use crate::yahoo::Hit as YahooHit;
 use eframe::egui::{self, Context, Vec2};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -20,9 +20,45 @@ pub const BAR_H: f32 = 30.0;
 pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
+pub const DETAIL_W: f32 = 328.0;
+pub const DETAIL_H: f32 = 316.0;
 
 pub struct Pulse {
     pub start: f64,
+    pub up: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    PassThrough,
+    Interactive,
+}
+
+/// Snap a value toward an edge if it is within `threshold` of it.
+pub fn snap_edge(value: f32, origin: f32, size: f32, window: f32, threshold: f32) -> f32 {
+    if (value - origin).abs() <= threshold {
+        origin
+    } else if (value + window - (origin + size)).abs() <= threshold {
+        origin + size - window
+    } else {
+        value
+    }
+}
+
+/// Snap a position to the monitor edges when within `threshold`.
+pub fn snap(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), threshold: f32) -> (f32, f32) {
+    snap_position(pos, monitor, window, threshold)
+}
+
+pub fn snap_to_edges(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), threshold: f32) -> (f32, f32) {
+    snap_position(pos, monitor, window, threshold)
+}
+
+pub fn snap_position(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), threshold: f32) -> (f32, f32) {
+    (
+        snap_edge(pos.0, 0.0, monitor.0, window.0, threshold),
+        snap_edge(pos.1, 0.0, monitor.1, window.1, threshold),
+    )
 }
 
 /// One interactive area of the panel, kept so a click can be traced to it.
@@ -88,12 +124,12 @@ pub struct App {
     pub confirm_remove: Option<(usize, f64)>,
     pub add_text: String,
     pub focus_add: bool,
-    pub search_hits: Vec<Hit>,
+    pub search_hits: Vec<YahooHit>,
     pub search_err: Option<String>,
     /// The text the current rows belong to.
     pub search_query: String,
     /// Rows from the bundled list, kept so a Yahoo answer can be merged in.
-    pub local_hits: Vec<Hit>,
+    pub local_hits: Vec<YahooHit>,
     pub search_seq: u64,
     pub search_due: Option<f64>,
     /// Row that Enter takes.
@@ -170,6 +206,17 @@ pub struct App {
     pub persist: bool,
     /// The block a click picked. It is only a highlight: no popup opens.
     pub selected: Option<usize>,
+    pub snapped_pending: Option<(f32, f32)>,
+    /// The block whose detail card is open.
+    pub detail: Option<usize>,
+    pub detail_rects: Vec<egui::Rect>,
+    /// Rects recorded while drawing, for the hit test.
+    pub bar_rect: egui::Rect,
+    pub panel_rect: Option<egui::Rect>,
+    pub clock_rect: egui::Rect,
+    pub refresh_rect: egui::Rect,
+    pub detail_rect: Option<egui::Rect>,
+    pub dropdown_rect: Option<egui::Rect>,
     /// Live socket state and how many ticks it has delivered.
     pub stream_state: StreamState,
     pub stream_ticks: u64,
@@ -351,6 +398,15 @@ impl App {
             render_panel: false,
             persist: false,
             selected: None,
+            snapped_pending: None,
+            detail: None,
+            detail_rects: Vec::new(),
+            bar_rect: egui::Rect::NOTHING,
+            panel_rect: None,
+            clock_rect: egui::Rect::NOTHING,
+            refresh_rect: egui::Rect::NOTHING,
+            detail_rect: None,
+            dropdown_rect: None,
             stream_state: StreamState::Off {
                 reason: "not started".to_string(),
             },
@@ -465,6 +521,19 @@ impl App {
             short_name: None,
         };
         self.apply_tick(tick, now);
+    }
+
+    /// Open the detail card for a block, or close it on a second click.
+    pub fn toggle_detail(&mut self, index: usize) {
+        self.detail = if self.detail == Some(index) { None } else { Some(index) };
+        if self.detail.is_some() {
+            self.close_panel();
+        }
+    }
+
+    /// Height of the detail card plus its gap under the bar.
+    pub fn detail_height(&self) -> f32 {
+        DETAIL_H
     }
 
     /// Drop the socket, so a saved change starts a fresh subscription.
@@ -600,13 +669,23 @@ impl App {
     /// change, so a price that arrives before the first poll still has a
     /// previous close (price minus change) instead of a made-up one.
     pub fn apply_tick(&mut self, tick: Pricing, now: f64) {
+        self.pulse.retain(|_, p| now - p.start < 0.6);
         let symbol = tick.symbol.clone();
-        let changed = match self.entries.iter().find(|e| e.symbol == symbol) {
-            Some(entry) => entry.quote.as_ref().map(|q| (q.price - tick.price).abs() > 1e-9),
+        let (changed, up) = match self.entries.iter().find(|e| e.symbol == symbol) {
+            Some(entry) => (
+                entry.quote.as_ref().map(|q| (q.price - tick.price).abs() > 1e-9),
+                entry.quote.as_ref().map(|q| q.price < tick.price),
+            ),
             None => return,
         };
         if changed == Some(true) {
-            self.pulse.insert(symbol.clone(), Pulse { start: now });
+            self.pulse.insert(
+                symbol.clone(),
+                Pulse {
+                    start: now,
+                    up: up.unwrap_or(true),
+                },
+            );
         }
         let previous = tick.previous_close();
         let Some(entry) = self.entries.iter_mut().find(|e| e.symbol == symbol) else {
@@ -733,12 +812,12 @@ impl App {
             match result {
                 Ok(quote) => {
                     any_ok = true;
-                    let changed = match &entry.quote {
-                        Some(old) => (old.price - quote.price).abs() > 1e-9,
-                        None => false,
+                    let (changed, up) = match &entry.quote {
+                        Some(old) => ((old.price - quote.price).abs() > 1e-9, old.price < quote.price),
+                        None => (false, true),
                     };
                     if changed {
-                        self.pulse.insert(symbol.clone(), Pulse { start: now });
+                        self.pulse.insert(symbol.clone(), Pulse { start: now, up });
                     }
                     if entry.name.is_empty() {
                         entry.name = quote.name.clone();
@@ -838,7 +917,7 @@ impl App {
 
     /// Take one Yahoo answer. It only adds rows for the text it was asked
     /// about; anything else is logged and dropped.
-    pub fn apply_search(&mut self, query: String, result: Result<Vec<Hit>, String>) {
+    pub fn apply_search(&mut self, query: String, result: Result<Vec<YahooHit>, String>) {
         self.log(format!("search recv for \u{201c}{query}\u{201d}"));
         if query != self.search_query {
             self.log(format!("search dropped \u{201c}{query}\u{201d}"));
@@ -910,6 +989,7 @@ impl App {
         }
         self.cw_key = clean;
         self.cw_err = None;
+        self.save();
     }
 
     /// Pasted into the search field: the text lands after what is typed.
@@ -945,7 +1025,7 @@ impl App {
         })
     }
 
-    pub fn add_hit(&mut self, hit: &Hit) {
+    pub fn add_hit(&mut self, hit: &YahooHit) {
         self.add_symbol(hit.symbol.clone(), hit.name.clone());
     }
 
@@ -1000,6 +1080,9 @@ impl App {
             self.confirm_remove = None;
             if self.selected == Some(index) {
                 self.selected = None;
+            }
+            if self.detail == Some(index) {
+                self.detail = None;
             }
             self.resubscribe();
             self.save();
@@ -1182,13 +1265,55 @@ impl App {
         )
     }
 
+    /// Drop flashes that have faded out.
+    pub fn expire_pulses(&mut self) {
+        self.pulse.retain(|_, p| self.now - p.start < 0.6);
+    }
+
+    /// Pure hit test: does this point land on an interactive control?
+    pub fn hit_test(&self, point: egui::Pos2) -> Hit {
+        // Panel and detail card are interactive as a whole.
+        if let Some(r) = self.panel_rect {
+            if r.contains(point) {
+                return Hit::Interactive;
+            }
+        }
+        if let Some(r) = self.detail_rect {
+            if r.contains(point) {
+                return Hit::Interactive;
+            }
+        }
+        if let Some(r) = self.dropdown_rect {
+            if r.contains(point) {
+                return Hit::Interactive;
+            }
+        }
+        if self.bar_rect.contains(point) {
+            for r in &self.block_rects {
+                if r.contains(point) {
+                    return Hit::Interactive;
+                }
+            }
+            if self.clock_rect.contains(point) {
+                return Hit::Interactive;
+            }
+            if self.refresh_rect.contains(point) {
+                return Hit::Interactive;
+            }
+            return Hit::PassThrough;
+        }
+        Hit::PassThrough
+    }
+
     fn tick(&mut self, ctx: &Context) {
+        self.pulse.retain(|_, p| self.now - p.start < 0.6);
         let now = self.now;
         self.handle_tray(ctx);
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
             self.selected = None;
+            self.detail = None;
             self.add_text.clear();
             self.search_hits.clear();
             self.local_hits.clear();
@@ -1291,6 +1416,8 @@ impl App {
         let bar_h = self.bar_height();
         let want_h = if self.panel_open {
             bar_h + PANEL_GAP + self.panel_height()
+        } else if self.detail.is_some() {
+            bar_h + PANEL_GAP + self.detail_height()
         } else {
             bar_h
         };
@@ -1315,15 +1442,21 @@ impl App {
             if !pos.0.is_finite() || !pos.1.is_finite() {
                 return;
             }
+            let window = (rect.width().round(), rect.height().round());
+            let snapped = crate::app::snap_position(pos, (size.x, size.y), window, 12.0);
             let key = crate::config::monitor_key((size.x, size.y), scale);
             let stored = self.cfg.positions.get(&key).map(|(x, y)| (x.round(), y.round()));
-            if stored != Some(pos) {
-                self.cfg.remember_position(&key, pos, (size.x, size.y));
+            if stored != Some(snapped) {
+                self.cfg.remember_position(&key, snapped, (size.x, size.y));
                 self.save_position = true;
+                self.snapped_pending = Some(snapped);
             }
         }
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         if self.save_position && !pointer_down {
+            if let Some(snapped) = self.snapped_pending.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(snapped.0, snapped.1)));
+            }
             self.save_position = false;
             self.save();
         }
@@ -1377,6 +1510,17 @@ impl App {
     /// the PNG renderer.
     pub fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         self.controls.clear();
+        self.dropdown_rect = None;
+        self.pulse.retain(|_, p| self.now - p.start < 0.6);
+        // Use the window's real scale so text is not upscaled or blurred.
+        if let Some(scale) = ctx.input(|i| i.viewport().native_pixels_per_point)
+            && scale > 0.0
+        {
+            ctx.set_pixels_per_point(scale);
+        }
+        if self.detail.is_none() {
+            self.detail_rect = None;
+        }
         // Every paste event is taken here, so it goes to the field that has
         // focus exactly once, and a field never inserts it twice.
         let mut pasted = Vec::new();
@@ -1400,7 +1544,7 @@ impl App {
 }
 
 /// Built-in rows first, then Yahoo's rows that are not already there.
-fn merge(local: Vec<Hit>, extra: Vec<Hit>) -> Vec<Hit> {
+fn merge(local: Vec<YahooHit>, extra: Vec<YahooHit>) -> Vec<YahooHit> {
     let mut out = local;
     for hit in extra {
         if !out.iter().any(|have| have.symbol.eq_ignore_ascii_case(&hit.symbol)) {
