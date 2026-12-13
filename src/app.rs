@@ -52,6 +52,10 @@ pub struct App {
     pub search_seq: u64,
     pub search_applied: u64,
     pub search_due: Option<f64>,
+    /// Row that Enter takes.
+    pub search_picked: usize,
+    /// True from the moment a search goes out until its answer arrives.
+    pub search_looking: bool,
     pub pulse: HashMap<String, Pulse>,
     pub spin_start: Option<f64>,
     pub last_attempt: Option<f64>,
@@ -201,6 +205,8 @@ impl App {
             search_seq: 0,
             search_applied: 0,
             search_due: None,
+            search_picked: 0,
+            search_looking: false,
             pulse: HashMap::new(),
             spin_start: None,
             last_attempt: None,
@@ -416,17 +422,7 @@ impl App {
         while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
             if msg.seq >= self.search_applied {
                 self.search_applied = msg.seq;
-                self.search_for = msg.query;
-                match msg.result {
-                    Ok(hits) => {
-                        self.search_hits = hits;
-                        self.search_err = None;
-                    }
-                    Err(err) => {
-                        self.search_hits.clear();
-                        self.search_err = Some(err);
-                    }
-                }
+                self.apply_search(msg.query, msg.result);
                 let _ = now_unix;
             }
         }
@@ -494,6 +490,8 @@ impl App {
             self.search_hits.clear();
             self.search_err = None;
             self.search_due = None;
+            self.search_picked = 0;
+            self.search_looking = false;
             return;
         }
         if text != self.search_for {
@@ -510,8 +508,69 @@ impl App {
             let seq = self.search_seq;
             let text = self.add_text.trim().to_string();
             self.search_for = text.clone();
+            self.search_looking = true;
+            self.search_picked = 0;
             self.fetcher.search(seq, text);
         }
+    }
+
+    /// Take one search answer. Yahoo first, then the local list for the near
+    /// misses it does not know (`aple` → AAPL). A failure keeps the rows that
+    /// are already on screen and records the reason.
+    pub fn apply_search(&mut self, query: String, result: Result<Vec<Hit>, String>) {
+        self.search_looking = false;
+        self.search_for = query.clone();
+        match result {
+            Ok(mut hits) => {
+                self.search_err = None;
+                let seen: Vec<String> = hits.iter().map(|hit| hit.symbol.clone()).collect();
+                let room = 8usize.saturating_sub(hits.len());
+                hits.extend(crate::suggest::fuzzy(&query, &seen, room));
+                self.search_hits = hits;
+            }
+            Err(err) => self.search_err = Some(err),
+        }
+        self.search_picked = 0;
+    }
+
+    /// Move the Enter marker, wrapping at both ends.
+    pub fn pick(&mut self, delta: i32) {
+        if self.search_hits.is_empty() {
+            self.search_picked = 0;
+            return;
+        }
+        let len = self.search_hits.len() as i32;
+        self.search_picked = (self.search_picked as i32 + delta).rem_euclid(len) as usize;
+    }
+
+    /// Add the row the marker points at. Returns true when a row was added.
+    pub fn add_picked(&mut self) -> bool {
+        let Some(hit) = self.search_hits.get(self.search_picked).cloned() else {
+            return false;
+        };
+        self.add_hit(&hit);
+        true
+    }
+
+    /// The plain line under the field when there is nothing to click.
+    pub fn search_note(&self) -> Option<String> {
+        let typed = self.add_text.trim();
+        if typed.is_empty() {
+            return Some("Type a symbol or a name".to_string());
+        }
+        if let Some(err) = &self.search_err {
+            return Some(format!("Search failed: {err}"));
+        }
+        if self.search_looking || typed != self.search_for {
+            return Some("Looking\u{2026}".to_string());
+        }
+        if self.search_hits.is_empty() {
+            return Some(match crate::suggest::nearest(typed) {
+                Some(symbol) => format!("No match for \u{201c}{typed}\u{201d}, did you mean {symbol}?"),
+                None => format!("No match for \u{201c}{typed}\u{201d}"),
+            });
+        }
+        None
     }
 
     pub fn add_hit(&mut self, hit: &Hit) {
@@ -646,10 +705,7 @@ impl App {
     }
 
     pub fn panel_height(&self) -> f32 {
-        let note = self.search_err.is_some()
-            || (!self.add_text.trim().is_empty()
-                && !self.search_for.is_empty()
-                && self.search_for == self.add_text.trim());
+        let note = self.search_note().is_some();
         crate::ui::panel_height_for(self.entries.len(), self.search_hits.len(), note)
     }
 
@@ -659,6 +715,21 @@ impl App {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
             self.detail = None;
+            self.add_text.clear();
+            self.search_hits.clear();
+            self.search_err = None;
+            self.search_for.clear();
+            self.search_picked = 0;
+            self.search_looking = false;
+        }
+        if self.panel_open && !self.search_hits.is_empty() {
+            // Enter and the arrows walk the list; the text field keeps the rest.
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                self.pick(1);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                self.pick(-1);
+            }
         }
         self.keyboard_entry(ctx);
         let due = match self.last_attempt {

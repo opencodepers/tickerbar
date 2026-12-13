@@ -344,6 +344,7 @@ mod app_tests {
             name: "Tesla, Inc.".into(),
             exchange: "NASDAQ".into(),
             kind: "Equity".into(),
+            why: None,
         });
         assert_eq!(app.symbols(), ["AAPL", "MSFT", "TSLA"]);
         app.move_stock(2, true);
@@ -692,5 +693,95 @@ mod config_monitor_tests {
         assert_eq!(cfg.positions.len(), 1);
         assert_eq!(cfg.restore_position("2560x1440@1.00", (2560.0, 1440.0)), (40.0, 10.0));
         assert_eq!(cfg.position, Some((40.0, 10.0)));
+    }
+}
+
+mod search_tests {
+    use tickerbar::app::App;
+    use tickerbar::config::Config;
+    use tickerbar::suggest::{self, CLOSE_MATCH};
+    use tickerbar::yahoo::{Hit, parse_search};
+
+    fn hit(symbol: &str) -> Hit {
+        Hit {
+            symbol: symbol.to_string(),
+            name: "Test".to_string(),
+            exchange: String::new(),
+            kind: "equity".to_string(),
+            why: None,
+        }
+    }
+
+    #[test]
+    fn a_near_miss_still_finds_the_symbol() {
+        let aapl = suggest::fuzzy("aple", &[], 8);
+        assert_eq!(aapl.first().map(|h| h.symbol.as_str()), Some("AAPL"));
+        assert_eq!(aapl[0].why.as_deref(), Some(CLOSE_MATCH));
+
+        let bitcoin = suggest::fuzzy("bitcoin", &[], 8);
+        assert_eq!(bitcoin.first().map(|h| h.symbol.as_str()), Some("BTC-USD"));
+
+        let btc = suggest::fuzzy("btc", &[], 8);
+        assert_eq!(btc.first().map(|h| h.symbol.as_str()), Some("BTC-USD"));
+
+        let ftse = suggest::fuzzy("ftse", &[], 8);
+        assert_eq!(ftse.first().map(|h| h.symbol.as_str()), Some("^FTSE"));
+
+        // A symbol that is already in the list is not offered twice.
+        let skip = vec!["AAPL".to_string()];
+        assert!(suggest::fuzzy("aple", &skip, 8).iter().all(|h| h.symbol != "AAPL"));
+    }
+
+    #[test]
+    fn crypto_quotes_survive_the_search_filter() {
+        let body = include_str!("data/search_btc.json");
+        let hits = parse_search(body).expect("btc search");
+        assert_eq!(hits.first().map(|h| h.symbol.as_str()), Some("BTC-USD"));
+        assert!(hits[0].kind.eq_ignore_ascii_case("Cryptocurrency"), "{}", hits[0].kind);
+        assert!(hits.iter().all(|hit| hit.why.is_none()));
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_marker_and_enter_adds_that_row() {
+        let mut app = App::with_config(Config::default());
+        app.panel_open = true;
+        app.search_hits = vec![hit("LLOY.L"), hit("AZN.L")];
+        assert_eq!(app.search_picked, 0);
+        app.pick(1);
+        assert_eq!(app.search_picked, 1);
+        assert!(app.add_picked());
+        assert!(app.entries.iter().any(|entry| entry.symbol == "AZN.L"));
+        assert!(!app.entries.iter().any(|entry| entry.symbol == "LLOY.L"));
+        // The marker wraps at both ends.
+        app.search_hits = vec![hit("A"), hit("B")];
+        app.search_picked = 0;
+        app.pick(1);
+        app.pick(1);
+        assert_eq!(app.search_picked, 0);
+        app.pick(-1);
+        assert_eq!(app.search_picked, 1);
+    }
+
+    #[test]
+    fn an_empty_answer_says_what_to_type_instead() {
+        let mut app = App::with_config(Config::default());
+        app.add_text = "aapxxx".to_string();
+        app.apply_search("aapxxx".to_string(), Ok(Vec::new()));
+        assert!(app.search_hits.is_empty());
+        let note = app.search_note().expect("a note");
+        assert!(note.contains("No match for"), "{note}");
+        assert!(note.contains("did you mean AAPL"), "{note}");
+    }
+
+    #[test]
+    fn a_failed_search_keeps_the_rows_and_gives_the_reason() {
+        let mut app = App::with_config(Config::default());
+        app.add_text = "aapl".to_string();
+        app.search_hits = vec![hit("AAPL")];
+        app.apply_search("aapl".to_string(), Err("HTTP 429: too many requests".to_string()));
+        assert_eq!(app.search_hits.len(), 1, "the last rows must stay");
+        let note = app.search_note().expect("a note");
+        assert!(note.starts_with("Search failed:"), "{note}");
+        assert!(note.contains("HTTP 429"), "{note}");
     }
 }

@@ -60,6 +60,8 @@ pub struct Hit {
     pub name: String,
     pub exchange: String,
     pub kind: String,
+    /// Set when the row came from the local list, e.g. "close match".
+    pub why: Option<String>,
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<String, String> {
@@ -172,11 +174,14 @@ pub fn parse_search(body: &str) -> Result<Vec<Hit>, String> {
             .or_else(|| item.get("quoteType"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        // Only instruments that the quote endpoints can price.
+        // Only instruments that the quote endpoints can price. Crypto belongs
+        // here too: `btc` has to offer BTC-USD.
         if !kind.is_empty()
             && !kind.eq_ignore_ascii_case("equity")
             && !kind.eq_ignore_ascii_case("etf")
             && !kind.eq_ignore_ascii_case("index")
+            && !kind.eq_ignore_ascii_case("cryptocurrency")
+            && !kind.eq_ignore_ascii_case("currency")
         {
             continue;
         }
@@ -195,6 +200,7 @@ pub fn parse_search(body: &str) -> Result<Vec<Hit>, String> {
                 .unwrap_or("")
                 .to_string(),
             kind: kind.to_string(),
+            why: None,
         });
         if hits.len() == 8 {
             break;

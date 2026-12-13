@@ -31,13 +31,8 @@ pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool) -> f32 {
         + stocks as f32 * ROW_H
         + GAP
         + FIELD_H
-        + if hits > 0 {
-            6.0 + hits as f32 * HIT_H
-        } else if note {
-            NOTE_H
-        } else {
-            0.0
-        }
+        + if hits > 0 { 6.0 + hits as f32 * HIT_H } else { 0.0 }
+        + if note { NOTE_H } else { 0.0 }
         + SETTINGS_GAP
         + SETTINGS_H
         + 5.0 * SETTING_ROW_H
@@ -773,45 +768,69 @@ impl App {
             self.schedule_search(self.now);
         }
         if response.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            match self.search_hits.first().cloned() {
-                Some(hit) => self.add_hit(&hit),
-                // No hit? Then a typed symbol is taken as-is and fetched.
-                None if App::looks_like_symbol(&self.add_text) => {
+            if self.search_hits.is_empty() {
+                // No row? Then a typed symbol is taken as-is and fetched.
+                if App::looks_like_symbol(&self.add_text) {
                     let symbol = self.add_text.clone();
                     self.add_symbol(symbol, String::new());
                 }
-                None => {}
+            } else {
+                self.add_picked();
             }
         }
         y += FIELD_H;
-        // Live search results.
+        // Search results. The picked row is the one Enter adds.
         let hits: Vec<crate::yahoo::Hit> = self.search_hits.clone();
+        let picked = self.search_picked.min(hits.len().saturating_sub(1));
         if !hits.is_empty() {
             y += 6.0;
-            for hit in hits {
+            for (index, hit) in hits.iter().enumerate() {
                 let row = Rect::from_min_size(pos2(left - 6.0, y), vec2(right - left + 12.0, HIT_H));
                 let resp = ui.interact(
                     row,
                     ui.scope_id().with(("search-hit", hit.symbol.clone())),
                     Sense::click(),
                 );
+                let chosen = index == picked;
+                if chosen || resp.hovered() {
+                    painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), R_SM, p.surface_3);
+                }
+                if chosen {
+                    painter.rect_stroke(
+                        row.shrink2(vec2(0.0, 1.0)),
+                        R_SM,
+                        stroke(1.0, p.line_strong),
+                        StrokeKind::Inside,
+                    );
+                }
+                if chosen {
+                    // A small bar on the left marks what Enter takes.
+                    painter.rect_filled(
+                        Rect::from_min_size(pos2(row.left() + 1.0, row.top() + 7.0), vec2(2.0, 14.0)),
+                        1.0,
+                        p.text,
+                    );
+                }
                 if resp.hovered() {
-                    painter.rect_filled(row, R_SM, p.surface_3);
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 txt(&painter, left, y + 14.0, &hit.symbol, theme::f_mono(11.5), p.text);
-                let name = truncate(ui, &hit.name, theme::f_text(11.0), (right - left) - 140.0);
+                let name = truncate(ui, &hit.name, theme::f_text(11.0), (right - left) - 150.0);
                 txt(&painter, left + 70.0, y + 14.0, name, theme::f_text(11.0), p.muted);
-                txt_r(&painter, right, y + 14.0, &hit.exchange, theme::f_mono(10.0), p.faint);
+                let right_text = hit.why.clone().unwrap_or_else(|| hit.exchange.clone());
+                let colour = if hit.why.is_some() { p.muted } else { p.faint };
+                txt_r(&painter, right, y + 14.0, right_text, theme::f_mono(10.0), colour);
                 if resp.clicked() {
-                    self.add_hit(&hit);
+                    self.search_picked = index;
+                    self.add_picked();
                 }
                 y += HIT_H;
             }
-        } else if let Some(note) = self.search_note() {
-            let (text, colour) = note;
-            let text = truncate(ui, &text, theme::f_text(11.0), right - left);
-            txt(&painter, left, y + NOTE_H / 2.0, text, theme::f_text(11.0), colour);
+        }
+        if let Some(note) = self.search_note() {
+            let colour = if self.search_err.is_some() { p.danger } else { p.faint };
+            let note = truncate(ui, &note, theme::f_text(11.0), right - left);
+            txt(&painter, left, y + NOTE_H / 2.0, note, theme::f_text(11.0), colour);
             y += NOTE_H;
         }
         // Settings.
@@ -945,20 +964,6 @@ impl App {
         );
         // Clicks on the panel itself never close it.
         let _ = ui.interact(panel, ui.scope_id().with("panel-bg"), Sense::click());
-    }
-
-    fn search_note(&self) -> Option<(String, Color32)> {
-        if let Some(err) = &self.search_err {
-            return Some((err.clone(), self.palette.danger));
-        }
-        let typed = self.add_text.trim();
-        if !typed.is_empty() && !self.search_for.is_empty() && self.search_for == typed {
-            return Some((
-                format!("No symbol found for \u{201c}{typed}\u{201d}"),
-                self.palette.faint,
-            ));
-        }
-        None
     }
 }
 
