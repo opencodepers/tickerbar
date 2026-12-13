@@ -632,14 +632,19 @@ impl App {
         // Blocks, clipped to the strip: nothing reaches the clock.
         // Sidebar on the left.
         if self.sidebar_open {
-            let side_rect = Rect::from_min_size(pos2(full.left(), bar.top()), vec2(self.sidebar_width, bar.height()));
+            let side_rect = Rect::from_min_size(pos2(full.left(), full.top()), vec2(self.sidebar_width, full.height()));
             painter.rect_filled(side_rect, 0.0, p.surface);
             painter.rect_stroke(side_rect, 0.0, stroke(1.0, p.line), StrokeKind::Inside);
             txt(
                 &painter,
                 side_rect.left() + 8.0,
                 side_rect.top() + 4.0,
-                format!("Top movers \u{00b7} {}", self.movers_age.map(|t| format!("{}s", t.elapsed().as_secs())).unwrap_or_else(|| "--".to_string())),
+                format!(
+                    "Top movers \u{00b7} {}",
+                    self.movers_age
+                        .map(|t| format!("{}s", t.elapsed().as_secs()))
+                        .unwrap_or_else(|| "--".to_string())
+                ),
                 theme::f_text(11.0),
                 p.muted,
             );
@@ -772,10 +777,20 @@ impl App {
                     y += 18.0;
                 }
             }
-            // collapse handle
+            // footer pinned at bottom
+            let stale_count = self.entries.iter().filter(|e| self.is_stale(e)).count();
+            txt(
+                &painter,
+                side_rect.left() + 8.0,
+                side_rect.bottom() - 16.0,
+                format!("Yahoo \u{00b7} {} stale", stale_count),
+                theme::f_text(9.0),
+                p.faint,
+            );
+            // collapse handle: 6 px grab area on right edge
             let handle_rect = Rect::from_min_size(
-                pos2(side_rect.right() - 4.0, side_rect.top()),
-                vec2(4.0, side_rect.height()),
+                pos2(side_rect.right() - 6.0, side_rect.top()),
+                vec2(6.0, side_rect.height()),
             );
             let hr = ui.interact(handle_rect, ui.scope_id().with("sidebar-handle"), Sense::click());
             if hr.clicked() {
@@ -1089,7 +1104,15 @@ impl App {
         let slide = (1.0 - eased) * 12.0;
         let p = self.palette.faded(eased);
         let full = ui.max_rect();
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), self.bar_height()));
+        let sidebar_offset = if self.sidebar_open {
+            self.sidebar_width + 8.0
+        } else {
+            0.0
+        };
+        let bar = Rect::from_min_size(
+            pos2(full.min.x + sidebar_offset, full.min.y),
+            vec2(full.width() - sidebar_offset, self.bar_height()),
+        );
         self.bar_rect = bar;
         // A narrow window gets a narrow panel, never one cut at the right edge.
         let panel_w = self.panel_w.min(full.width() - PANEL_X * 2.0).max(240.0);

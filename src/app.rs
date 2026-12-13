@@ -21,7 +21,7 @@ pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
 pub const DETAIL_W: f32 = 328.0;
-pub const DETAIL_H: f32 = 316.0;
+pub const DETAIL_H: f32 = 420.0;
 
 pub struct Pulse {
     pub start: f64,
@@ -347,6 +347,9 @@ pub struct App {
     pub top_losers: Vec<(String, f64, f64)>,
     pub movers_age: Option<std::time::Instant>,
     pub movers_last_fetch: f64,
+    pub sidebar_scroll: f32,
+    #[cfg(windows)]
+    pub hwnd: Option<usize>,
     pub movers_rx: Option<std::sync::mpsc::Receiver<Vec<(String, f64, f64)>>>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
@@ -359,6 +362,9 @@ pub struct App {
     pub refresh_rect: egui::Rect,
     pub detail_rect: Option<egui::Rect>,
     pub dropdown_rect: Option<egui::Rect>,
+    pub clip_rects_prev: Vec<(i32, i32, i32, i32)>,
+    pub check_clip: bool,
+    pub clip_printed: bool,
     /// Live socket state and how many ticks it has delivered.
     pub stream_state: StreamState,
     pub stream_ticks: u64,
@@ -553,6 +559,9 @@ impl App {
             top_losers: Vec::new(),
             movers_age: None,
             movers_last_fetch: 0.0,
+            sidebar_scroll: 0.0,
+            #[cfg(windows)]
+            hwnd: None,
             movers_rx: None,
             snapped_pending: None,
             detail: None,
@@ -563,6 +572,9 @@ impl App {
             refresh_rect: egui::Rect::NOTHING,
             detail_rect: None,
             dropdown_rect: None,
+            clip_rects_prev: Vec::new(),
+            check_clip: false,
+            clip_printed: false,
             stream_state: StreamState::Off {
                 reason: "not started".to_string(),
             },
@@ -2021,20 +2033,32 @@ impl App {
             WidthMode::Full => monitor.x.max(320.0),
             WidthMode::Fit => fit_width,
         };
+        let sidebar_w = if self.sidebar_open { self.sidebar_width } else { 0.0 };
         let want_w = if self.panel_open {
-            bar_w.max(PANEL_X * 2.0 + self.panel_w)
+            (sidebar_w + bar_w).max(PANEL_X * 2.0 + self.panel_w)
         } else {
-            bar_w
+            sidebar_w + bar_w
         };
-        // The window is the bar, or the bar and its settings panel: nothing
-        // else may grow it, so no click lands on another app.
+        // The window is the sidebar column plus the strip. When the sidebar is
+        // open the column runs the full monitor height; the strip sits at the
+        // top of the remaining width.
         let bar_h = self.bar_height();
-        let want_h = if self.panel_open {
+        let want_h = if self.sidebar_open {
+            monitor.y
+        } else if self.panel_open {
             bar_h + PANEL_GAP + self.panel_height()
         } else if self.detail.is_some() {
-            bar_h + PANEL_GAP + self.detail_height()
+            let mut h = bar_h + PANEL_GAP + self.detail_height();
+            if let Some(dr) = self.dropdown_rect {
+                h = h.max(dr.max.y + 8.0);
+            }
+            h
         } else {
-            bar_h
+            let mut h = bar_h;
+            if let Some(dr) = self.dropdown_rect {
+                h = h.max(dr.max.y + 8.0);
+            }
+            h
         };
         let want = Vec2::new(want_w, want_h);
         if (want - self.requested_size).length() > 0.5 {
@@ -2155,7 +2179,67 @@ impl App {
         if self.panel_open || self.render_panel {
             self.panel(ui, ctx);
         }
+        // Apply the window clip region on Windows so empty areas pass clicks.
+        #[cfg(windows)]
+        {
+            if self.hwnd.is_none() {
+                use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+                let title: Vec<u16> = "Tickerbar\0".encode_utf16().collect();
+                let hwnd = unsafe { FindWindowW(None, windows::core::PCWSTR(title.as_ptr())).unwrap_or_default() };
+                if !hwnd.0.is_null() {
+                    self.hwnd = Some(hwnd.0 as usize);
+                }
+            }
+            let ppp = ctx.pixels_per_point();
+            let rects =
+                crate::app::collect_clip_rects(self.bar_rect, self.panel_rect, self.detail_rect, self.dropdown_rect);
+            // Also block rects (inside bar, but bar already covers them; keep union).
+            let mut conv: Vec<(i32, i32, i32, i32)> = Vec::new();
+            for r in &rects {
+                let x1 = (r.min.x * ppp).round() as i32;
+                let y1 = (r.min.y * ppp).round() as i32;
+                let x2 = (r.max.x * ppp).round() as i32;
+                let y2 = (r.max.y * ppp).round() as i32;
+                conv.push((x1, y1, x2, y2));
+            }
+            if conv != self.clip_rects_prev {
+                self.clip_rects_prev = conv.clone();
+                if let Some(h) = self.hwnd {
+                    let hwnd = windows::Win32::Foundation::HWND(h as *mut _);
+                    crate::winhit::set_clip(hwnd, &conv);
+                }
+            }
+            if self.check_clip && !self.clip_printed && !conv.is_empty() {
+                self.clip_printed = true;
+                eprintln!("clip rects: {:?}", conv);
+            }
+        }
     }
+}
+
+/// Collect the interactive rects for a frame into one list.
+pub fn collect_clip_rects(
+    bar: egui::Rect,
+    panel: Option<egui::Rect>,
+    detail: Option<egui::Rect>,
+    dropdown: Option<egui::Rect>,
+) -> Vec<egui::Rect> {
+    let mut out = vec![bar];
+    if let Some(r) = panel {
+        out.push(r);
+    }
+    if let Some(r) = detail {
+        out.push(r);
+    }
+    if let Some(r) = dropdown {
+        out.push(r);
+    }
+    out
+}
+
+/// Pure hit test: is a point inside the union of the given rects?
+pub fn point_in_rects(point: egui::Pos2, rects: &[egui::Rect]) -> bool {
+    rects.iter().any(|r| r.contains(point))
 }
 
 /// Built-in rows first, then Yahoo's rows that are not already there.

@@ -15,6 +15,7 @@ fn main() {
     // bottom of the panel. It is off unless this flag is given.
     let debug_input = std::env::args().any(|arg| arg == "--debug-input");
     let dump_state = std::env::args().any(|arg| arg == "--dump-state");
+    let check_clip = std::env::args().any(|arg| arg == "--check-clip");
     let cfg = Config::load();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Tickerbar")
@@ -42,10 +43,9 @@ fn main() {
         let mut app = App::new(cc);
         app.debug_input = debug_input;
         app.dump_state = dump_state;
+        app.check_clip = check_clip;
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
-    #[cfg(windows)]
-    tickerbar::winhit::install();
     if let Err(err) = eframe::run_native("Tickerbar", options, Box::new(build)) {
         eprintln!("Tickerbar could not start: {err}");
         std::process::exit(1);
