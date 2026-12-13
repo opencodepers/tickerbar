@@ -26,12 +26,20 @@ pub const DETAIL_H: f32 = 316.0;
 pub struct Pulse {
     pub start: f64,
     pub up: bool,
+    pub alert: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     PassThrough,
     Interactive,
+}
+
+fn direction_label(d: crate::config::AlertDirection) -> &'static str {
+    match d {
+        crate::config::AlertDirection::Above => "above",
+        crate::config::AlertDirection::Below => "below",
+    }
 }
 
 /// Snap a value toward an edge if it is within `threshold` of it.
@@ -70,6 +78,7 @@ pub struct Control {
     pub clickable: bool,
 }
 
+#[derive(Clone)]
 pub struct Entry {
     pub symbol: String,
     pub name: String,
@@ -124,6 +133,10 @@ pub struct App {
     pub confirm_remove: Option<(usize, f64)>,
     pub add_text: String,
     pub focus_add: bool,
+    pub alert_price: String,
+    pub alert_dir_above: bool,
+    pub notifications: Vec<String>,
+    pub toasts: Vec<String>,
     pub search_hits: Vec<YahooHit>,
     pub search_err: Option<String>,
     /// The text the current rows belong to.
@@ -345,6 +358,10 @@ impl App {
             confirm_remove: None,
             add_text: String::new(),
             focus_add: false,
+            alert_price: String::new(),
+            alert_dir_above: true,
+            notifications: Vec::new(),
+            toasts: Vec::new(),
             search_hits: Vec::new(),
             search_err: None,
             search_query: String::new(),
@@ -684,6 +701,7 @@ impl App {
                 Pulse {
                     start: now,
                     up: up.unwrap_or(true),
+                    alert: false,
                 },
             );
         }
@@ -740,6 +758,7 @@ impl App {
         entry.error = None;
         entry.last_ok = Some(Instant::now());
         entry.last_ok_unix = Some(tick.time_secs());
+        self.check_alerts(&symbol, tick.price, now);
         self.stream_ticks += 1;
         self.stream_last = Some((symbol, tick.time_secs()));
         self.last_ok_at = Some(now);
@@ -793,6 +812,7 @@ impl App {
         let mut first_error = None;
         let mut any_ok = false;
         let mut fallback = None;
+        let mut checked: Vec<(String, f64)> = Vec::new();
         // Redact with both the saved and the typed token.
         let saved = self.cfg.cw_key.clone();
         let typed = self.cw_key.clone();
@@ -817,13 +837,22 @@ impl App {
                         None => (false, true),
                     };
                     if changed {
-                        self.pulse.insert(symbol.clone(), Pulse { start: now, up });
+                        self.pulse.insert(
+                            symbol.clone(),
+                            Pulse {
+                                start: now,
+                                up,
+                                alert: false,
+                            },
+                        );
                     }
                     if entry.name.is_empty() {
                         entry.name = quote.name.clone();
                     }
+                    let price = quote.price;
                     entry.last_ok_unix = Some(quote.quote_time);
                     entry.quote = Some(quote);
+                    checked.push((symbol.clone(), price));
                     entry.error = None;
                     entry.last_ok = Some(at);
                     entry.feed = Some(feed);
@@ -838,6 +867,9 @@ impl App {
                     entry.feed = Some(feed);
                 }
             }
+        }
+        for (symbol, price) in checked {
+            self.check_alerts(&symbol, price, now);
         }
         self.cw_fallback = fallback.map(|reason| self.clean(&reason));
         if any_ok {
@@ -1086,6 +1118,144 @@ impl App {
         self.need_fetch = true;
         self.resubscribe();
         self.save();
+    }
+
+    /// Parse a price box value: accepts 250, 250.5 and 1,250.
+    pub fn parse_alert_price(text: &str) -> Option<f64> {
+        let cleaned: String = text
+            .chars()
+            .filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+            .collect();
+        let cleaned = cleaned.replace(',', "");
+        let value: f64 = cleaned.trim().parse().ok()?;
+        if value.is_finite() && value > 0.0 {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    pub fn alerts_for(&self, symbol: &str) -> Vec<crate::config::AlertCfg> {
+        self.cfg
+            .stocks
+            .iter()
+            .find(|s| s.symbol.eq_ignore_ascii_case(symbol))
+            .map(|s| s.alerts.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn add_alert(&mut self, symbol: &str, direction: crate::config::AlertDirection, price: f64) {
+        let symbol = symbol.trim().to_uppercase();
+        if let Some(stock) = self
+            .cfg
+            .stocks
+            .iter_mut()
+            .find(|s| s.symbol.eq_ignore_ascii_case(&symbol))
+        {
+            stock.alerts.push(crate::config::AlertCfg {
+                direction,
+                price,
+                state: crate::config::AlertState::Armed,
+            });
+        } else {
+            let mut stock = crate::config::StockCfg::new(symbol.clone(), String::new());
+            stock.alerts.push(crate::config::AlertCfg {
+                direction,
+                price,
+                state: crate::config::AlertState::Armed,
+            });
+            self.cfg.stocks.push(stock);
+        }
+        self.save();
+    }
+
+    pub fn remove_alert(&mut self, symbol: &str, index: usize) {
+        if let Some(stock) = self
+            .cfg
+            .stocks
+            .iter_mut()
+            .find(|s| s.symbol.eq_ignore_ascii_case(symbol))
+            && index < stock.alerts.len()
+        {
+            stock.alerts.remove(index);
+            self.save();
+        }
+    }
+
+    pub fn rearm_alert(&mut self, symbol: &str, index: usize) {
+        if let Some(stock) = self
+            .cfg
+            .stocks
+            .iter_mut()
+            .find(|s| s.symbol.eq_ignore_ascii_case(symbol))
+            && let Some(alert) = stock.alerts.get_mut(index)
+        {
+            alert.state = crate::config::AlertState::Armed;
+            self.save();
+        }
+    }
+
+    /// Check armed alerts against a new price. A crossing fires once.
+    pub fn check_alerts(&mut self, symbol: &str, price: f64, now: f64) {
+        let mut fired_indices = Vec::new();
+        if let Some(stock) = self.cfg.stocks.iter().find(|s| s.symbol.eq_ignore_ascii_case(symbol)) {
+            for (i, alert) in stock.alerts.iter().enumerate() {
+                if alert.state != crate::config::AlertState::Armed {
+                    continue;
+                }
+                let cross = match alert.direction {
+                    crate::config::AlertDirection::Above => price >= alert.price,
+                    crate::config::AlertDirection::Below => price <= alert.price,
+                };
+                if cross {
+                    fired_indices.push((i, alert.direction, alert.price));
+                }
+            }
+        }
+        for (i, direction, level) in &fired_indices {
+            if let Some(stock) = self
+                .cfg
+                .stocks
+                .iter_mut()
+                .find(|s| s.symbol.eq_ignore_ascii_case(symbol))
+                && let Some(alert) = stock.alerts.get_mut(*i)
+            {
+                alert.state = crate::config::AlertState::Fired;
+            }
+            self.pulse.insert(
+                symbol.to_string(),
+                Pulse {
+                    start: now,
+                    up: true,
+                    alert: true,
+                },
+            );
+            let text = format!("{symbol} {} {} at {}", direction_label(*direction), level, price);
+            self.notifications.push(text.clone());
+            self.toasts.push(text.clone());
+            self.debug_log.push(text.clone());
+            self.post_toast(&text);
+        }
+        if !fired_indices.is_empty() {
+            self.save();
+        }
+    }
+
+    fn post_toast(&self, text: &str) {
+        #[cfg(windows)]
+        if !self.headless {
+            let _ = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;$t=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText01);$t.GetElementsByTagName('text').Item(0).AppendChild($t.CreateTextNode('{}'))|Out-Null;[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Tickerbar').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
+                        text.replace('\'', "''")
+                    ),
+                ])
+                .spawn();
+        }
+        let _ = text;
     }
 
     /// A typed symbol: letters, digits and the punctuation Yahoo tickers use.

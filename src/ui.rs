@@ -124,7 +124,7 @@ impl App {
     /// previous close. Opened by clicking a block, closed by Esc or another click.
     pub(crate) fn detail_card(&mut self, ui: &mut Ui, _ctx: &egui::Context, index: usize) {
         let p = self.palette;
-        let Some(entry) = self.entries.get(index) else {
+        let Some(entry) = self.entries.get(index).cloned() else {
             return;
         };
         let full = ui.max_rect();
@@ -147,7 +147,7 @@ impl App {
         let _ = ui.interact(rect, ui.scope_id().with("detail-bg"), Sense::click());
         let left = rect.left() + PAD;
         let right = rect.right() - PAD;
-        let colour = self.quote_color(entry);
+        let colour = self.quote_color(&entry);
         let mut y = rect.top() + 14.0;
         txt(&painter, left, y, &entry.symbol, theme::f_text(13.0), p.text);
         txt_r(
@@ -299,6 +299,110 @@ impl App {
             );
             txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
         }
+        // Price alerts for this symbol.
+        y += 4.0;
+        txt(&painter, left, y + 7.0, "ALERTS", theme::f_label(), p.faint);
+        y += 14.0;
+        let above = self.alert_dir_above;
+        let chip_w = 62.0;
+        for (i, (label, dir)) in [("Above", true), ("Below", false)].iter().enumerate() {
+            let chip = Rect::from_min_size(pos2(left + i as f32 * (chip_w + 4.0), y), vec2(chip_w, 18.0));
+            let resp = ui.interact(chip, ui.scope_id().with(("alert-dir", *dir)), Sense::click());
+            let sel = above == *dir;
+            if sel || resp.hovered() {
+                painter.rect_filled(chip, corner(R_SM), p.surface_3);
+            }
+            txt(
+                &painter,
+                chip.center().x,
+                chip.center().y + 4.0,
+                *label,
+                theme::f_text(10.5),
+                if sel { p.text } else { p.muted },
+            );
+            if resp.clicked() {
+                self.alert_dir_above = *dir;
+            }
+        }
+        let price_rect = Rect::from_min_size(pos2(left + 132.0, y), vec2(70.0, 18.0));
+        let _ = text_field(ui, price_rect, &mut self.alert_price, "price", false, p);
+        let add_rect = Rect::from_min_size(pos2(left + 208.0, y), vec2(62.0, 18.0));
+        let add_resp = ui.interact(add_rect, ui.scope_id().with("alert-add"), Sense::click());
+        painter.rect_filled(add_rect, corner(R_SM), p.surface_3);
+        txt(
+            &painter,
+            add_rect.center().x,
+            add_rect.center().y + 4.0,
+            "Add",
+            theme::f_text(10.5),
+            p.text,
+        );
+        if add_resp.clicked()
+            && let Some(price) = App::parse_alert_price(&self.alert_price)
+        {
+            let symbol = entry.symbol.clone();
+            let direction = if self.alert_dir_above {
+                crate::config::AlertDirection::Above
+            } else {
+                crate::config::AlertDirection::Below
+            };
+            self.add_alert(&symbol, direction, price);
+            self.alert_price.clear();
+        }
+        y += 22.0;
+        let symbol = entry.symbol.clone();
+        let alerts = self.alerts_for(&symbol);
+        for (i, alert) in alerts.iter().enumerate() {
+            let row_y = y + i as f32 * 18.0;
+            let state = if alert.state == crate::config::AlertState::Fired {
+                "fired"
+            } else {
+                "armed"
+            };
+            let colour = if alert.state == crate::config::AlertState::Fired {
+                p.warning
+            } else {
+                p.muted
+            };
+            txt(
+                &painter,
+                left,
+                row_y + 7.0,
+                format!("{:?} {}  {}", alert.direction, alert.price, state),
+                theme::f_mono(10.0),
+                colour,
+            );
+            let del_rect = Rect::from_min_size(pos2(right - 40.0, row_y), vec2(18.0, 18.0));
+            let del_resp = ui.interact(del_rect, ui.scope_id().with(("alert-del", i)), Sense::click());
+            txt(
+                &painter,
+                del_rect.center().x,
+                del_rect.center().y + 4.0,
+                "x",
+                theme::f_text(11.0),
+                p.danger,
+            );
+            if del_resp.clicked() {
+                self.remove_alert(&symbol, i);
+            }
+            if alert.state == crate::config::AlertState::Fired {
+                let ra_rect = Rect::from_min_size(pos2(right - 20.0, row_y), vec2(18.0, 18.0));
+                let ra_resp = ui.interact(ra_rect, ui.scope_id().with(("alert-ra", i)), Sense::click());
+                txt(
+                    &painter,
+                    ra_rect.center().x,
+                    ra_rect.center().y + 4.0,
+                    "R",
+                    theme::f_text(11.0),
+                    p.success,
+                );
+                if ra_resp.clicked() {
+                    self.rearm_alert(&symbol, i);
+                }
+            }
+        }
+        y += alerts.len() as f32 * 18.0;
+
         let (dot, text) = self.stream_line();
         painter.circle_filled(pos2(left + 3.0, y + 8.0), 3.0, dot);
         let line = truncate(ui, &text, theme::f_mono(10.0), right - left - 12.0);
@@ -353,7 +457,9 @@ impl App {
             return base;
         }
         let t = theme::ease_out((age / 0.6) as f32);
-        let flash = if pulse.up {
+        let flash = if pulse.alert {
+            self.palette.warning
+        } else if pulse.up {
             self.palette.success
         } else {
             self.palette.danger
@@ -790,7 +896,7 @@ impl App {
                 painter.rect_filled(row.shrink2(vec2(0.0, 2.0)), R_MD, p.surface_2);
             }
             let entry = &self.entries[index];
-            let colour = self.quote_color(entry);
+            let colour = self.quote_color(&entry);
             let symbol = entry.symbol.clone();
             let stale = self.is_stale(entry);
             let name = truncate(

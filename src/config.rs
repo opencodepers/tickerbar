@@ -26,11 +26,57 @@ pub enum Source {
     ChartsWatcher,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertDirection {
+    Above,
+    Below,
+}
+
+impl Default for AlertDirection {
+    fn default() -> Self {
+        Self::Above
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertState {
+    Armed,
+    Fired,
+}
+
+impl Default for AlertState {
+    fn default() -> Self {
+        Self::Armed
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AlertCfg {
+    pub direction: AlertDirection,
+    pub price: f64,
+    #[serde(default)]
+    pub state: AlertState,
+}
+
+impl Default for AlertCfg {
+    fn default() -> Self {
+        Self {
+            direction: AlertDirection::Above,
+            price: 0.0,
+            state: AlertState::Armed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StockCfg {
     pub symbol: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub alerts: Vec<AlertCfg>,
 }
 
 impl StockCfg {
@@ -38,6 +84,7 @@ impl StockCfg {
         Self {
             symbol: symbol.into(),
             name: name.into(),
+            alerts: Vec::new(),
         }
     }
 }
