@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.3.
+Version 0.1.4.
 
 ![The bar](docs/bar-dark.png)
 
@@ -45,7 +45,7 @@ empty.
 
 ```
 cargo fmt --check
-cargo test                    # 49 tests
+cargo test                    # 56 tests
 cargo build --release         # finishes with no warnings
 ```
 
@@ -54,6 +54,8 @@ Three modes need no window and print to the console:
 ```
 tb-cli --check AAPL                  fetch one symbol and print what parsed
 tb-cli --search aple                 run the panel's search and print the rows
+tb-cli --cw-configs                  list the ChartsWatcher configs (token from the config)
+tb-cli --cw-data ID AAPL             print the raw ChartsWatcher data answer once
 tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
 tb-cli --render-shot out.png         draw the bar to a PNG
 ```
@@ -76,6 +78,30 @@ Those rows are added after Yahoo's and marked `close match`. So `btc` and
 `bitcoin` reach `BTC-USD`, `ftse` reaches `^FTSE`, and `aple` offers AAPL even
 though Yahoo answers with APLE. Short words and short queries get one edit at
 most, so `btc` does not drift onto `intc`.
+
+## Feeds
+
+Prices come from Yahoo by default. The panel's Data section adds a second
+source: ChartsWatcher. Pick `ChartsWatcher`, paste the API token from
+ChartsWatcher's API settings page (it needs the `config:read` scope), press
+`List` to choose one saved stock-info configuration, then `Save`.
+
+- **Quote call:** `GET https://app.chartswatcher.com/api/v2/stock-infos/{id}/data/{symbol}`
+  with `Authorization: Bearer <token>`. `GET /api/v2/stock-infos?page=0&size=50`
+  fills the config list, which is kept in memory and not fetched on a poll.
+- **Fallback:** if the ChartsWatcher call fails, that symbol is fetched from
+  Yahoo. Each row shows a small `CW` or `Yahoo` mark, and the panel prints the
+  reason under the Data section.
+- **Token:** stored in `%APPDATA%\Tickerbar\config.json` as you typed it, and
+  never anywhere else. It is sent only in the request header, and it is
+  replaced by `••••` in every message the app can show.
+- **Errors:** 401 (bad token), 403 (token scope), 404 (unknown id or symbol)
+  and a timeout each get a plain line.
+
+The data answer is not in the OpenAPI document, so the app finds the usual
+field names (`price`, `previousClose`, `open`, `dayHigh`, `dayLow`, `volume`,
+`time`) at any depth. `tb-cli --cw-data ID SYMBOL` prints the raw answer once
+with the token hidden, to check the shape against a real one.
 
 ## Config
 
