@@ -302,7 +302,7 @@ impl App {
         // Price alerts for this symbol.
         y += 4.0;
         txt(&painter, left, y + 7.0, "ALERTS", theme::f_label(), p.faint);
-        y += 14.0;
+        y += 18.0;
         let above = self.alert_dir_above;
         let chip_w = 62.0;
         for (i, (label, dir)) in [("Above", true), ("Below", false)].iter().enumerate() {
@@ -639,8 +639,8 @@ impl App {
                 &painter,
                 side_rect.left() + 8.0,
                 side_rect.top() + 4.0,
-                "Top movers",
-                theme::f_text(11.5),
+                format!("Top movers \u{00b7} {}", self.movers_age.map(|t| format!("{}s", t.elapsed().as_secs())).unwrap_or_else(|| "--".to_string())),
+                theme::f_text(11.0),
                 p.muted,
             );
             let mut y = side_rect.top() + 22.0;
@@ -649,10 +649,10 @@ impl App {
                 side_rect.left() + 8.0,
                 y,
                 "Gainers",
-                theme::f_text(10.5),
+                theme::f_text(9.0),
                 p.faint,
             );
-            y += 14.0;
+            y += 18.0;
             for (sym, price, pct) in self.top_movers.clone() {
                 if y + 14.0 > side_rect.bottom() {
                     break;
@@ -729,8 +729,10 @@ impl App {
                     theme::f_mono(10.0),
                     pct_color,
                 );
-                txt(&painter, side_rect.right() - 14.0, y, "+", theme::f_text(10.0), p.muted);
-                y += 14.0;
+                if resp.hovered() {
+                    txt(&painter, side_rect.right() - 14.0, y, "+", theme::f_text(10.0), p.muted);
+                }
+                y += 18.0;
             }
             y += 4.0;
             if y + 14.0 < side_rect.bottom() {
@@ -742,7 +744,7 @@ impl App {
                     theme::f_text(10.5),
                     p.faint,
                 );
-                y += 14.0;
+                y += 18.0;
                 for (sym, price, pct) in self.top_losers.clone() {
                     if y + 14.0 > side_rect.bottom() {
                         break;
@@ -767,7 +769,7 @@ impl App {
                         p.danger,
                     );
                     txt(&painter, side_rect.right() - 14.0, y, "+", theme::f_text(10.0), p.muted);
-                    y += 14.0;
+                    y += 18.0;
                 }
             }
             // collapse handle
