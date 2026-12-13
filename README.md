@@ -7,7 +7,7 @@ block per symbol with the price, the change, the extended-hours price (`AM` or
 larger card, the menu glyph opens the settings panel. A tray icon brings the bar
 back, opens the settings, reloads quotes or quits.
 
-Version 0.1.2.
+Version 0.1.3.
 
 ![The bar](docs/bar-dark.png)
 
