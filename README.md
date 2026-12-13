@@ -2,9 +2,12 @@
 
 A thin, always-on-top bar for Windows that shows live stock prices. One native
 window, drawn with Rust and eframe/egui (no webview, no browser). It shows a
-block per symbol with the price, the change, a small intraday sparkline and the
-local time; a click on a block opens a larger card, the menu glyph opens the
-settings panel.
+block per symbol with the price, the change, the extended-hours price (`AM` or
+`PM`), a small intraday sparkline and the local time; a click on a block opens a
+larger card, the menu glyph opens the settings panel. A tray icon brings the bar
+back, opens the settings, reloads quotes or quits.
+
+Version 0.1.1.
 
 ![The bar](docs/bar-dark.png)
 
@@ -19,54 +22,70 @@ Needs a stable Rust toolchain (built with 1.100.1).
 cargo build --release
 ```
 
-The result is one file: `target\release\tickerbar.exe`. The fonts are bundled in
-`assets/` and `Cargo.lock` is committed, so a clean clone builds as it is.
+The result is the bar, `target\release\tickerbar.exe`, and a small console tool,
+`target\release\tb-cli.exe`. The bar is built as a Windows GUI program, so it
+never shows a console window. The text commands live in the console tool.
+The fonts are bundled in `assets/` and `Cargo.lock` is committed, so a clean
+clone builds as it is.
 
 ## Checks
 
 ```
 cargo fmt --check
-cargo test                    # 37 tests
+cargo test                    # 44 tests
 cargo build --release         # finishes with no warnings
 ```
 
-Three modes need no window:
+Three modes need no window and print to the console:
 
 ```
-tickerbar --check AAPL                  fetch one symbol and print what parsed
-tickerbar --stream BTC-USD 20           print live ticks for 20 seconds
-tickerbar --render-shot out.png         draw the bar to a PNG
+tb-cli --check AAPL                  fetch one symbol and print what parsed
+tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
+tb-cli --render-shot out.png         draw the bar to a PNG
 ```
 
 ## Config
 
 `%APPDATA%\Tickerbar\config.json`, written on every change. It holds the symbol
-list, the poll interval, the theme, the after-hours switch, the width mode, the
-last position and the monitor size.
+list, the poll interval, the theme, the after-hours switch, the width mode and
+one position per monitor. The monitor key is its size and scale, e.g.
+`1920x1080@1.00`, because egui gives no monitor name. A position saved on a
+screen that is gone is clamped into the screen that is there now; a file from an
+older version keeps its single position as that monitor's entry.
 
 ## Data
 
-- **Poll:** `https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d`
-  gives the price, previous close, day high/low, open, volume, currency and the
-  1-minute candles. Main source and fallback. 2 s while a symbol trades, 30 s
-  when the market is shut; HTTP 429 waits 4, 8, 16 then 30 seconds.
+- **Poll:** `https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1m&range=1d&includePrePost=true`
+  gives the price, previous close, day high/low, open, volume, currency, the
+  1-minute regular-session candles and the pre-market and after-hours bars.
+  Main source and fallback. 2 s while a symbol trades, 30 s when the market is
+  shut; HTTP 429 waits 4, 8, 16 then 30 seconds.
 - **Live stream:** `wss://streamer.finance.yahoo.com/?version=2`. After a
   `{"subscribe":[...]}` frame it sends base64 protobuf `PricingData` messages,
   decoded by hand in `src/proto.rs`. Reconnects with a 1, 2, 4, 8 s backoff and
   gives up after 3 failed connects.
+
+- **Extended hours:** the last bar inside the pre-market or after-hours window
+  of the same response. The later window wins, so a Friday evening shows the
+  post-market price and a weekday morning shows the pre-market one. It is
+  shown only while the regular market is shut, next to the regular close, with
+  `AM` or `PM` in front. No bar means no value; nothing is filled in.
 
 Both are unofficial Yahoo endpoints and can change without notice. The app
 never invents a value: a failed fetch keeps the last price and marks it stale.
 
 ## Limits
 
-- No after-hours values: the quote endpoint answers 401 and the chart has no
-  extended-hours bars.
 - No equity ticks while the market is shut. Crypto streams all day.
-- No tray icon (eframe has none and winit cannot make one).
-- No per-monitor positions: one position and one monitor size are remembered.
+- The extended-hours price comes from candle bars, not from a quote feed, so it
+  is the last trade of that window and can lag a live post-market print.
+- The tray icon is built with the `tray-icon` crate, Windows only. It has not
+  been opened on a real Windows screen yet.
+- A monitor is known by its size and scale, not its name, so two identical
+  screens at the same scale share one position.
 - No installer and no code signing.
-- Not yet run on Windows.
+- Not yet run on Windows: the window, the tray and the placement are compiled
+  but unseen.
 
 ## Licence
 
