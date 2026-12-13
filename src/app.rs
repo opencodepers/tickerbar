@@ -336,6 +336,8 @@ pub struct App {
     pub hidden_since: Option<f64>,
     pub sockets_stopped: bool,
     pub cw_rate_state: Option<(String, f64)>,
+    pub frames_drawn: u64,
+    pub frame_requested: bool,
     tray: Option<Tray>,
     fetch_seq: u64,
     fetch_pending: u64,
@@ -524,6 +526,8 @@ impl App {
             hidden_since: None,
             sockets_stopped: false,
             cw_rate_state: None,
+            frames_drawn: 0,
+            frame_requested: false,
             tray: None,
             fetch_seq: 0,
             fetch_pending: 0,
@@ -1794,6 +1798,7 @@ impl App {
         let live = self.ingest_cw(now, self.now_unix);
         if self.ingest_binance(now, self.now_unix) || live {
             ctx.request_repaint();
+            self.frame_requested = true;
         }
     }
 
@@ -1995,17 +2000,29 @@ impl eframe::App for App {
         self.now = ctx.input(|i| i.time);
         self.now_unix = chrono::Local::now().timestamp();
         self.hover = None;
+        self.frame_requested = false;
+        self.frames_drawn += 1;
         self.tick(&ctx);
         self.draw_ui(ui, &ctx);
         self.resize_window(&ctx);
         self.track_position(&ctx);
         self.place_once(&ctx);
 
+        if self.hidden {
+            // A hidden window repaints nothing.
+            return;
+        }
         let moving = self.panel_open && self.now - self.panel_opened_at < theme::DUR_2;
         let pulsing = self.pulse.values().any(|p| self.now - p.start < theme::DUR_2);
         let spinning = self.spin_start.map(|s| self.now - s < theme::DUR_3).unwrap_or(false);
-        let wait = if moving || pulsing || spinning { 16 } else { 200 };
-        ctx.request_repaint_after(Duration::from_millis(wait));
+        if moving || pulsing || spinning {
+            ctx.request_repaint_after(Duration::from_millis(16));
+            self.frame_requested = true;
+        } else {
+            // Clock ticks once a second.
+            ctx.request_repaint_after(Duration::from_millis(1000));
+            self.frame_requested = true;
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
