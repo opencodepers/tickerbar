@@ -285,7 +285,7 @@ pub fn default_fields() -> Vec<String> {
     vec!["symbol".to_string(), "price".to_string()]
 }
 
-fn dir() -> Option<PathBuf> {
+pub fn dir() -> Option<PathBuf> {
     if let Ok(appdata) = std::env::var("APPDATA")
         && !appdata.trim().is_empty()
     {

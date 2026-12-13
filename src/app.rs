@@ -294,6 +294,8 @@ pub struct App {
     pub last_click: Option<(String, egui::Pos2)>,
     /// `--debug-input`: show the click line at the bottom of the panel.
     pub debug_input: bool,
+    pub dump_state: bool,
+    pub dump_last: f64,
     pub debug_line: Option<String>,
     /// Recent search and click events, oldest first.
     pub debug_log: Vec<String>,
@@ -496,6 +498,8 @@ impl App {
             controls: Vec::new(),
             last_click: None,
             debug_input: false,
+            dump_state: false,
+            dump_last: 0.0,
             debug_line: None,
             debug_log: Vec::new(),
             pulse: HashMap::new(),
@@ -1868,6 +1872,18 @@ impl App {
         if self.ingest_binance(now, self.now_unix) || live {
             ctx.request_repaint();
             self.frame_requested = true;
+        }
+        if self.dump_state && now - self.dump_last >= 5.0 {
+            self.dump_last = now;
+            let mut lines = Vec::new();
+            for e in &self.entries {
+                let price = e.quote.as_ref().map(|q| q.price_str()).unwrap_or_else(|| "--".to_string());
+                let stale = self.is_stale(e);
+                lines.push(format!("{} {} stale={}", e.symbol, price, stale));
+            }
+            if let Some(dir) = crate::config::dir() {
+                let _ = std::fs::write(dir.join("state.txt"), lines.join("\n"));
+            }
         }
     }
 

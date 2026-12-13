@@ -186,3 +186,7 @@ never invents a value: a failed fetch keeps the last price and marks it stale.
 
 MIT, see `LICENSE`. Inter and JetBrains Mono are bundled under the SIL Open Font
 License 1.1; their licence texts are in `assets/`.
+
+## Live shots
+
+`docs/shots/live/live_5s.png` and `live_45s.png` are real window grabs taken on a Windows machine with live Yahoo data on 2026-12-13.

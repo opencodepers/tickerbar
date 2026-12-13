@@ -14,6 +14,7 @@ fn main() {
     // `--debug-input` draws the last click and the control that took it at the
     // bottom of the panel. It is off unless this flag is given.
     let debug_input = std::env::args().any(|arg| arg == "--debug-input");
+    let dump_state = std::env::args().any(|arg| arg == "--dump-state");
     let cfg = Config::load();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Tickerbar")
@@ -40,6 +41,7 @@ fn main() {
     let build = move |cc: &eframe::CreationContext<'_>| {
         let mut app = App::new(cc);
         app.debug_input = debug_input;
+        app.dump_state = dump_state;
         Ok(Box::new(app) as Box<dyn eframe::App>)
     };
     #[cfg(windows)]
