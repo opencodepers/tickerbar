@@ -9,7 +9,8 @@ use tickerbar::cw;
 use tickerbar::model::{MarketState, Quote};
 use tickerbar::worker::{self, Feed, FeedCfg};
 
-const TOKEN: &str = "sk-secret-123";
+const KEY: &str = "sk-secret-123";
+const USER: &str = "u-1";
 
 struct Fake {
     base: String,
@@ -68,88 +69,121 @@ fn canned(symbol: &str) -> Quote {
     }
 }
 
-fn status_error(code: u16) -> String {
-    let server = fake(
-        move |_| {
-            (
-                code,
-                r#"{"type":"urn:chartswatcher:api:v2:error","title":"Nope","status":401}"#.to_string(),
-            )
-        },
-        Duration::ZERO,
-    );
-    cw::fetch_quote(&cw::agent(), &server.base, TOKEN, "abc", "AAPL", 0).expect_err("an error")
-}
-
 fn feed(base: &str) -> FeedCfg {
     FeedCfg {
         feed: Feed::ChartsWatcher,
         base: base.to_string(),
-        token: TOKEN.to_string(),
+        user: USER.to_string(),
+        key: KEY.to_string(),
         config: "abc".to_string(),
     }
 }
 
+/// The v1 answer for one chart list: AAPL has price, change and percent,
+/// MSFT has a price but no change.
+fn toplist_body() -> String {
+    r##"{"config_id":"abc","rows":[
+        {"symbol":"AAPL","color":"#123456","columns":[
+            {"key":"price","value":"338.65","color":"#fff","text_color":"#000"},
+            {"key":"day_change","value":"+1.20","color":"#fff","text_color":"#000"},
+            {"key":"change_pct","value":"0.36%","color":"#fff","text_color":"#000"}]},
+        {"symbol":"MSFT","columns":[{"key":"last","value":"410.10"}]}
+    ]}"##
+        .to_string()
+}
+
+fn one_symbol(server: &Fake, symbol: &str) -> worker::QuoteResult {
+    worker::fetch_symbol_with(&cw::agent(), &feed(&server.base), symbol, 0, |_, symbol, _| {
+        Ok(canned(symbol))
+    })
+}
+
+fn status_error(code: u16) -> String {
+    let server = fake(move |_| (code, r#"{"error":"nope"}"#.to_string()), Duration::ZERO);
+    one_symbol(&server, "AAPL").fallback.expect("a fallback reason")
+}
+
 #[test]
-fn a_good_answer_gives_the_quote_and_the_config_list() {
+fn a_good_answer_fills_a_price_from_a_row_column() {
     let server = fake(
         |request| {
-            if request.contains("/api/v2/stock-infos/abc/data/AAPL") {
-                (
-                    200,
-                    r#"{"symbol":"AAPL","name":"Apple Inc.","price":191.25,"previousClose":190.0,"open":190.5,"dayHigh":192.0,"dayLow":189.4,"volume":1234,"currency":"USD","time":1797020000}"#.to_string(),
-                )
+            if request.contains("/data/v1/lasttoplist") {
+                (200, toplist_body())
             } else {
-                (200, r#"{"content":[{"id":"abc","name":"Daily AAPL"}]}"#.to_string())
+                (200, r#"{"symbols":["AAPL","MSFT"]}"#.to_string())
             }
         },
         Duration::ZERO,
     );
-    let agent = cw::agent();
-    let configs = cw::fetch_configs(&agent, &server.base, TOKEN).expect("configs");
-    assert_eq!(configs.len(), 1);
-    assert_eq!(configs[0].id, "abc");
-    assert_eq!(configs[0].name, "Daily AAPL");
+    let symbols = vec!["AAPL".to_string(), "MSFT".to_string(), "NVDA".to_string()];
+    let results = worker::fetch_batch_with(&cw::agent(), &feed(&server.base), &symbols, 0, |_, symbol, _| {
+        Ok(canned(symbol))
+    });
+    assert_eq!(results.len(), 3);
 
-    let quote = cw::fetch_quote(&agent, &server.base, TOKEN, "abc", "AAPL", 0).expect("quote");
+    let aapl = &results[0];
+    assert_eq!(aapl.feed, Feed::ChartsWatcher, "the toplist answered");
+    let quote = aapl.result.clone().expect("the AAPL quote");
     assert_eq!(quote.symbol, "AAPL");
-    assert_eq!(quote.price, 191.25);
-    assert_eq!(quote.previous_close, 190.0);
-    assert_eq!(quote.day_high, Some(192.0));
-    assert_eq!(quote.volume, Some(1234));
-    assert_eq!(quote.quote_time, 1_797_020_000);
+    assert_eq!(quote.price, 338.65);
+    assert_eq!(quote.previous_close, 337.45);
+    assert!(aapl.fallback.is_none());
 
-    // The exact request: path and bearer header.
-    let list = server.seen.recv().expect("the list request");
-    assert!(list.starts_with("GET /api/v2/stock-infos?page=0&size=50 "), "{list}");
-    assert!(list.to_lowercase().contains("authorization: bearer sk-secret-123"));
-    let data = server.seen.recv().expect("the data request");
-    assert!(data.starts_with("GET /api/v2/stock-infos/abc/data/AAPL "), "{data}");
+    // No change column: a plain line, and Yahoo answers.
+    let msft = &results[1];
+    assert_eq!(msft.feed, Feed::Yahoo);
+    let reason = msft.fallback.clone().expect("a reason");
+    assert!(reason.contains("change"), "{reason}");
+    assert_eq!(msft.result.as_ref().map(|q| q.price), Ok(55.5));
+
+    // No row for the symbol: a plain line, and Yahoo answers.
+    let nvda = &results[2];
+    assert_eq!(nvda.feed, Feed::Yahoo);
+    assert!(nvda.fallback.clone().expect("a reason").contains("no row"));
+
+    // The exact request: the v1 path, and the auth in the query string.
+    let request = server.seen.recv().expect("the toplist request");
+    let line = request.lines().next().unwrap_or_default();
+    assert!(line.starts_with("GET /data/v1/lasttoplist?"), "{line}");
+    assert!(line.contains(&format!("user_id={USER}")), "{line}");
+    assert!(line.contains(&format!("api_key={KEY}")), "{line}");
+    assert!(line.contains("config_id=abc"), "{line}");
+    assert!(!request.to_lowercase().contains("authorization:"), "{request}");
 }
 
 #[test]
-fn a_bad_token_is_a_plain_line() {
+fn the_symbols_call_checks_the_user_id_and_key() {
+    let server = fake(
+        |_| (200, r#"{"symbols":["AAPL","MSFT","NVDA"]}"#.to_string()),
+        Duration::ZERO,
+    );
+    let count = cw::check(&cw::agent(), &server.base, USER, KEY).expect("the auth check");
+    assert_eq!(count, 3);
+    let request = server.seen.recv().expect("the symbols request");
+    let line = request.lines().next().unwrap_or_default();
+    assert!(line.starts_with("GET /data/v1/symbols?"), "{line}");
+    assert!(line.contains("user_id=u-1"), "{line}");
+    assert!(line.contains("api_key=sk-secret-123"), "{line}");
+    let symbols = cw::fetch_symbols(&cw::agent(), &server.base, USER, KEY).expect("the list");
+    assert_eq!(symbols, vec!["AAPL", "MSFT", "NVDA"]);
+}
+
+#[test]
+fn a_bad_user_id_or_key_is_a_plain_line() {
     let err = status_error(401);
     assert!(err.contains("401"), "{err}");
-    assert!(err.to_lowercase().contains("token"), "{err}");
+    assert!(err.to_lowercase().contains("user id"), "{err}");
 }
 
 #[test]
-fn a_wrong_scope_is_a_plain_line() {
+fn a_plan_without_api_access_is_a_plain_line() {
     let err = status_error(403);
     assert!(err.contains("403"), "{err}");
-    assert!(err.contains("config:read"), "{err}");
+    assert!(err.to_lowercase().contains("plan"), "{err}");
 }
 
 #[test]
-fn an_unknown_symbol_or_config_is_a_plain_line() {
-    let err = status_error(404);
-    assert!(err.contains("404"), "{err}");
-    assert!(err.contains("id or symbol"), "{err}");
-}
-
-#[test]
-fn a_timeout_falls_back_to_yahoo_and_says_so() {
+fn a_slow_answer_falls_back_to_yahoo_and_says_so() {
     // The server reads the request and never answers in time.
     let server = fake(|_| (200, "{}".to_string()), Duration::from_secs(2));
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(300)).build();
@@ -164,24 +198,25 @@ fn a_timeout_falls_back_to_yahoo_and_says_so() {
         reason.to_lowercase().contains("time") || reason.contains("ChartsWatcher"),
         "{reason}"
     );
-    assert!(!reason.contains(TOKEN));
+    assert!(!reason.contains(KEY));
 }
 
 #[test]
-fn the_token_never_appears_in_a_message() {
-    for code in [401, 403, 404, 500] {
+fn the_key_never_appears_in_a_message() {
+    for code in [401, 403, 404, 429, 500] {
         let err = status_error(code);
-        assert!(!err.contains(TOKEN), "{err}");
+        assert!(!err.contains(KEY), "{err}");
     }
-    // Even a body that echoes the token is cleaned.
+    // Even a body that echoes the key is cleaned.
     let server = fake(
-        move |_| (401, format!(r#"{{"detail":"bad token {TOKEN}"}}"#)),
+        move |_| (401, format!(r#"{{"detail":"bad key {KEY}"}}"#)),
         Duration::ZERO,
     );
-    let err = cw::fetch_quote(&cw::agent(), &server.base, TOKEN, "abc", "AAPL", 0).expect_err("an error");
-    assert!(!err.contains(TOKEN), "{err}");
-    assert!(err.contains(cw::REDACTED), "{err}");
-    assert_eq!(cw::redact("x sk-secret-123 y", TOKEN), "x •••• y");
+    let err = cw::fetch_toplist(&cw::agent(), &server.base, USER, KEY, "abc").expect_err("an error");
+    assert!(!err.contains(KEY), "{err}");
+    assert_eq!(cw::redact("x sk-secret-123 y", KEY), "x •••• y");
+    let url = cw::toplist_url(cw::BASE, USER, KEY, "abc");
+    assert!(!cw::shown(&url, KEY).contains(KEY));
 }
 
 #[test]

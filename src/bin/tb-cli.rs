@@ -4,7 +4,7 @@
 //! as a Windows GUI program and has no console to print to.
 
 use std::time::{Duration, Instant};
-use tickerbar::app::{App, BAR_H, DETAIL_H, PANEL_GAP, PANEL_W};
+use tickerbar::app::{App, DETAIL_H, PANEL_GAP, PANEL_W};
 use tickerbar::config::{Config, Source, Theme};
 use tickerbar::model::{Quote, fmt_local, fmt_local_time, fmt_price, fmt_volume};
 use tickerbar::stream::{Stream, StreamEvent};
@@ -44,13 +44,13 @@ fn main() {
             };
             std::process::exit(search(text));
         }
-        "--cw-configs" => std::process::exit(cw_configs()),
-        "--cw-data" => {
-            let (Some(config), Some(symbol)) = (args.get(1), args.get(2)) else {
-                eprintln!("usage: tb-cli --cw-data CONFIG_ID SYMBOL");
+        "--cw-symbols" => std::process::exit(cw_symbols()),
+        "--cw-toplist" => {
+            let Some(config) = args.get(1) else {
+                eprintln!("usage: tb-cli --cw-toplist CONFIG_ID");
                 std::process::exit(2);
             };
-            std::process::exit(cw_data(config, symbol));
+            std::process::exit(cw_toplist(config));
         }
         "--render-shot" => {
             let mut path: Option<String> = None;
@@ -108,29 +108,36 @@ fn usage() {
     println!("  tb-cli --check SYMBOL           fetch one symbol and print what parsed");
     println!("  tb-cli --stream SYMBOLS [SECS]  listen for live ticks and print each one");
     println!("  tb-cli --search TEXT            run the panel's search and print the rows");
-    println!("  tb-cli --cw-configs             list the ChartsWatcher configs from the saved token");
-    println!("  tb-cli --cw-data ID SYMBOL      print the raw ChartsWatcher data answer once");
+    println!("  tb-cli --cw-symbols             check the user id and key: print the symbol list");
+    println!("  tb-cli --cw-toplist ID          print one saved chart-list answer once");
     println!("  tb-cli --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip, --detail)");
     println!("The bar itself is tickerbar.exe, or `cargo run --bin tickerbar`.");
 }
 
-/// The saved ChartsWatcher token, or a plain line. Nothing echoes the token.
-fn cw_token() -> Option<String> {
-    let token = Config::load().cw_token;
-    if token.trim().is_empty() {
-        println!("No ChartsWatcher token in the config. Paste it in the panel first.");
+/// The saved user id and API key, or a plain line. Nothing echoes the key.
+fn credentials() -> Option<(String, String)> {
+    let cfg = Config::load();
+    if cfg.cw_user.trim().is_empty() || cfg.cw_key.trim().is_empty() {
+        println!("No ChartsWatcher user id or API key in the config. Paste them in the panel first.");
         return None;
     }
-    Some(token)
+    Some((cfg.cw_user, cfg.cw_key))
 }
 
-fn cw_configs() -> i32 {
-    let Some(token) = cw_token() else { return 2 };
+/// The auth check: `GET /data/v1/symbols`.
+fn cw_symbols() -> i32 {
+    let Some((user, key)) = credentials() else {
+        println!(
+            "GET {}/data/v1/symbols?user_id=<UserID>&api_key={}",
+            cw::BASE,
+            cw::REDACTED
+        );
+        return 2;
+    };
     let agent = cw::agent();
-    let url = cw::configs_url(cw::BASE);
-    println!("GET {url}");
-    println!("Authorization: Bearer {}", cw::REDACTED);
-    match cw::raw(&agent, &url, &token) {
+    let url = cw::symbols_url(cw::BASE, &user, &key);
+    println!("GET {}", cw::shown(&url, &key));
+    match cw::raw(&agent, &url, &key) {
         Ok((status, body)) => {
             println!("HTTP {status}\n{body}");
             if status == 200 { 0 } else { 1 }
@@ -142,28 +149,27 @@ fn cw_configs() -> i32 {
     }
 }
 
-fn cw_data(config: &str, symbol: &str) -> i32 {
-    let Some(token) = cw_token() else { return 2 };
+/// One saved chart list, printed once so the column keys are known.
+fn cw_toplist(config: &str) -> i32 {
+    let Some((user, key)) = credentials() else { return 2 };
     let agent = cw::agent();
-    let url = cw::data_url(cw::BASE, config, symbol);
-    println!("GET {url}");
-    println!("Authorization: Bearer {}", cw::REDACTED);
-    match cw::raw(&agent, &url, &token) {
+    let url = cw::toplist_url(cw::BASE, &user, &key, config);
+    println!("GET {}", cw::shown(&url, &key));
+    match cw::raw(&agent, &url, &key) {
         Ok((status, body)) => {
             println!("HTTP {status}\n{body}");
-            match cw::parse_data(&body, symbol) {
-                Ok(quote) => {
-                    println!(
-                        "\nparsed: {} {} {} %{}",
-                        quote.symbol,
-                        quote.price_str(),
-                        quote.name,
-                        quote.pct_str()
-                    );
+            match cw::parse_toplist(&body) {
+                Ok(rows) => {
+                    for row in rows {
+                        println!(
+                            "row {} price {:?} change {:?} pct {:?}",
+                            row.symbol, row.price, row.change, row.pct
+                        );
+                    }
                     0
                 }
                 Err(err) => {
-                    println!("\nparse failed: {err}");
+                    println!("parse failed: {err}");
                     1
                 }
             }
@@ -352,20 +358,11 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
         app.add_text = "tlsa".to_string();
         app.update_search(0.0);
         // ChartsWatcher rows, so the whole Data section is in the picture.
-        app.put_token("cwt_9f2ab7d4e1");
-        app.cw_configs = vec![
-            cw::CwConfig {
-                id: "cfg_1".to_string(),
-                name: "Megacaps".to_string(),
-            },
-            cw::CwConfig {
-                id: "cfg_2".to_string(),
-                name: "Semis".to_string(),
-            },
-        ];
+        app.cw_user = "1001".to_string();
+        app.put_key("cw-key-9f2ab7d4e1");
         app.cw_config = "cfg_1".to_string();
         app.set_source(Source::ChartsWatcher);
-        app.cw_test = Some("Token saved".to_string());
+        app.cw_test = Some("Saved. The user id, key and chart list are set.".to_string());
         // The bar is drawn at its normal width; the panel keeps the width asked for.
         app.cfg.width_mode = tickerbar::config::WidthMode::Fit;
     }
@@ -388,13 +385,13 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
         app.detail = Some(0);
     }
     let height = if panel {
-        BAR_H + PANEL_GAP + app.panel_height() + 10.0
+        app.bar_height() + PANEL_GAP + app.panel_height() + 10.0
     } else if detail {
-        BAR_H + PANEL_GAP + DETAIL_H + 10.0
+        app.bar_height() + PANEL_GAP + DETAIL_H + 10.0
     } else if tooltip {
-        BAR_H + app.tooltip_height() + 8.0
+        app.bar_height() + app.tooltip_height() + 8.0
     } else {
-        BAR_H
+        app.bar_height()
     };
     // The canvas is the bar's normal width; the panel keeps the width asked for.
     let width = 1440.0;

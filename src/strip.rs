@@ -1,0 +1,140 @@
+//! The bar strip: where the symbol blocks go, and the clock's own slot.
+//!
+//! A block is never placed right of the divider: the strip gets only the space
+//! left of the clock. In `Full` mode a second row takes the overflow; in `Fit`
+//! mode one row scrolls left in a loop.
+
+use crate::config::WidthMode;
+use eframe::egui::{Rect, pos2, vec2};
+
+/// One row of the strip: the same height as the single-row bar.
+pub const ROW_H: f32 = 30.0;
+/// The theme and close glyphs on the right of the bar.
+pub const RIGHT_W: f32 = 56.0;
+/// Space between the clock text and the divider, and between the divider and
+/// the blocks.
+pub const CLOCK_PAD: f32 = 12.0;
+pub const DIVIDER_PAD: f32 = 12.0;
+/// How far the Fit strip moves each second.
+pub const SCROLL_SPEED: f32 = 18.0;
+
+/// One layout of the strip for one width and one mode.
+#[derive(Clone, Debug)]
+pub struct Strip {
+    /// The blocks on screen, with the index of their entry.
+    pub blocks: Vec<(usize, Rect)>,
+    /// The space the blocks may use: left of the divider, one row high.
+    pub area: Rect,
+    /// The clock's own slot, measured from the text width.
+    pub clock: Rect,
+    /// The refresh glyph, between the divider and the clock.
+    pub refresh: Rect,
+    /// The divider between the strip and the refresh glyph.
+    pub divider_x: f32,
+    /// One or two.
+    pub rows: usize,
+    /// The scroll offset in use, wrapped into one loop.
+    pub offset: f32,
+    /// One full loop: the width of every block.
+    pub period: f32,
+}
+
+impl Strip {
+    /// Height of the bar for this strip.
+    pub fn height(&self) -> f32 {
+        self.rows as f32 * ROW_H
+    }
+
+    /// True when the Fit strip holds more than the area can show.
+    pub fn scrolls(&self) -> bool {
+        self.period > self.area.width() + 0.5
+    }
+}
+
+/// Lay the strip out. `widths` is one width per entry, in bar order. Only the
+/// bar's left, right and top matter: the height follows from the rows.
+pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock_w: f32, scroll: f32) -> Strip {
+    let clock_right = bar.right() - RIGHT_W;
+    let clock_x = (clock_right - CLOCK_PAD - clock_w).max(bar.left() + 24.0).round();
+    let clock = Rect::from_min_size(pos2(clock_x, bar.top()), vec2((clock_right - clock_x).max(0.0), ROW_H));
+    let refresh_x = (clock_x - CLOCK_PAD - 18.0).max(bar.left() + 12.0);
+    let refresh = Rect::from_min_size(pos2(refresh_x, bar.top() + 6.0), vec2(18.0, 18.0));
+    let divider_x = (refresh_x - CLOCK_PAD).round();
+    let strip_right = (divider_x - DIVIDER_PAD).max(strip_left);
+    let area = Rect::from_min_size(
+        pos2(strip_left, bar.top()),
+        vec2((strip_right - strip_left).max(0.0), ROW_H),
+    );
+    let period: f32 = widths.iter().sum();
+    let mut blocks = Vec::new();
+    let mut rows = 1usize;
+    let mut offset = 0.0f32;
+
+    match mode {
+        WidthMode::Full => {
+            // Row by row: the second row takes what the first could not. A
+            // block wider than the strip is cut at its edge, never at the clock.
+            let mut row = 0usize;
+            let mut x = strip_left;
+            for (index, width) in widths.iter().copied().enumerate() {
+                if x + width > strip_right + 0.5 && x > strip_left + 0.5 {
+                    if row == 1 {
+                        break;
+                    }
+                    row = 1;
+                    rows = 2;
+                    x = strip_left;
+                }
+                let top = bar.top() + row as f32 * ROW_H;
+                let shown = width.min(strip_right - x);
+                if shown > 0.5 {
+                    blocks.push((index, Rect::from_min_size(pos2(x, top), vec2(shown, ROW_H))));
+                }
+                if shown < width - 0.5 {
+                    if row == 1 {
+                        break;
+                    }
+                    row = 1;
+                    rows = 2;
+                    x = strip_left;
+                    continue;
+                }
+                x += width;
+            }
+        }
+        WidthMode::Fit => {
+            // One row, one loop: the strip moves left and the tail follows it,
+            // so every symbol passes.
+            let overflow = period > area.width() + 0.5;
+            offset = if overflow && period > 0.0 {
+                scroll.rem_euclid(period)
+            } else {
+                0.0
+            };
+            let copies = if overflow { 2 } else { 1 };
+            let mut start = 0.0;
+            for (index, width) in widths.iter().copied().enumerate() {
+                for copy in 0..copies {
+                    let x = strip_left + start + copy as f32 * period - offset;
+                    let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width, ROW_H));
+                    let visible = rect.intersect(area);
+                    if visible.width() > 0.5 && visible.height() > 0.5 {
+                        blocks.push((index, visible));
+                    }
+                }
+                start += width;
+            }
+        }
+    }
+
+    Strip {
+        blocks,
+        area,
+        clock,
+        refresh,
+        divider_x,
+        rows,
+        offset,
+        period,
+    }
+}

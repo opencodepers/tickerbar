@@ -63,20 +63,14 @@ fn panel_app() -> App {
     app.headless = true;
     app.panel_open = true;
     app.render_panel = true;
-    // ChartsWatcher, so the token and chart rows are in the panel too.
+    // The real clipboard would land in the focused field and change the rows.
+    app.clipboard = Box::new(Stub(""));
+    // ChartsWatcher, so the user id, key and chart rows are in the panel too.
     app.cfg.source = Source::ChartsWatcher;
-    app.cfg.cw_token = "cwt_9f2ab7d4e1".to_string();
-    app.cw_token = app.cfg.cw_token.clone();
-    app.cw_configs = vec![
-        tickerbar::cw::CwConfig {
-            id: "cfg_1".to_string(),
-            name: "Megacaps".to_string(),
-        },
-        tickerbar::cw::CwConfig {
-            id: "cfg_2".to_string(),
-            name: "Semis".to_string(),
-        },
-    ];
+    app.cfg.cw_user = "1001".to_string();
+    app.cfg.cw_key = "cw-key-9f2ab7d4e1".to_string();
+    app.cw_user = app.cfg.cw_user.clone();
+    app.cw_key = app.cfg.cw_key.clone();
     app.cw_config = "cfg_1".to_string();
     // A couple of hit rows, so the row controls exist too.
     app.search_hits = vec![
@@ -119,10 +113,8 @@ fn every_panel_control_answers_a_click() {
         "check-now",
         "source:ChartsWatcher",
         "source:Yahoo",
-        "show-token",
-        "paste-token",
-        "load-charts",
-        "chart-pick",
+        "show-key",
+        "paste-key",
         "test",
         "save",
         "row1-up",
@@ -192,20 +184,17 @@ fn the_paste_control_fills_the_token_from_a_stub() {
     let ctx = egui::Context::default();
     let mut app = panel_app();
     app.clipboard = Box::new(Stub("cwt_from_clipboard"));
-    app.cw_token.clear();
+    app.cw_key.clear();
     frame(&ctx, &mut app, Vec::new());
     let centre = app
         .controls
         .iter()
-        .find(|control| control.name == "paste-token")
+        .find(|control| control.name == "paste-key")
         .map(|control| control.rect.center())
         .expect("the Paste control");
     click(&ctx, &mut app, centre);
-    assert_eq!(app.cw_token, "cwt_from_clipboard");
-    assert_eq!(
-        app.last_click.as_ref().map(|(who, _)| who.as_str()),
-        Some("paste-token")
-    );
+    assert_eq!(app.cw_key, "cwt_from_clipboard");
+    assert_eq!(app.last_click.as_ref().map(|(who, _)| who.as_str()), Some("paste-key"));
 }
 
 #[test]

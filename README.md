@@ -54,8 +54,8 @@ Three modes need no window and print to the console:
 ```
 tb-cli --check AAPL                  fetch one symbol and print what parsed
 tb-cli --search aple                 run the panel's search and print the rows
-tb-cli --cw-configs                  list the ChartsWatcher configs (token from the config)
-tb-cli --cw-data ID AAPL             print the raw ChartsWatcher data answer once
+tb-cli --cw-symbols                  check the user id and key, and print the symbol list
+tb-cli --cw-toplist ID               print one saved chart-list answer once
 tb-cli --stream BTC-USD 20           print live ticks for 20 seconds
 tb-cli --render-shot out.png         draw the bar to a PNG
   --panel [--light] [--debug-input]  draw the panel, with the click trace
@@ -93,30 +93,32 @@ top of the frame and given to one field only, so nothing is inserted twice.
 
 Prices come from Yahoo by default. The panel's Data section adds a second
 source: ChartsWatcher. With `Yahoo` picked the section holds nothing but the two
-buttons. Pick `ChartsWatcher` and two rows appear: the token (paste it with
-`Paste` or Ctrl+V, press `Show` to read it back) and `Load my charts`, which
-fills a dropdown with the saved chart lists of that account, by name. `Save`
-keeps both.
+buttons. Pick `ChartsWatcher` and three rows appear: `User ID`, `API key` (paste
+it with `Paste` or Ctrl+V, press `Show` to read it back) and `Chart list`, the id
+of the saved list on that account. `Save` keeps all three, and `Test` calls
+`GET /data/v1/symbols` to check the user id and the key.
 
-A chart list is simply the saved list of charts on the ChartsWatcher account.
 There is no Yahoo key: Yahoo needs nothing at all.
 
-- **Quote call:** `GET https://app.chartswatcher.com/api/v2/stock-infos/{config}/data/{symbol}`
-  with `Authorization: Bearer <token>`. `GET /api/v2/stock-infos?page=0&size=50`
-  fills the chart-list dropdown, which is kept in memory and not fetched on a poll.
-- **Fallback:** if the ChartsWatcher call fails, that symbol is fetched from
-  Yahoo. Each row shows a small `CW` or `Yahoo` mark, and the panel prints the
-  reason under the Data section.
-- **Token:** stored in `%APPDATA%\Tickerbar\config.json` as you typed it, and
-  never anywhere else. It is sent only in the request header, and it is
-  replaced by `••••` in every message the app can show.
-- **Errors:** 401 (bad token), 403 (token scope), 404 (unknown chart list or
-  symbol) and a timeout each get a plain line.
+- **Chart-list call:**
+  `GET https://app.chartswatcher.com/data/v1/lasttoplist?user_id=…&api_key=…&config_id=…`.
+  The app reads one answer per poll and matches every row's `symbol` to a block
+  in the bar.
+- **Columns:** a column is a price when its key holds `price` or `last`, a
+  change when it holds `change`, and a percent when it holds `pct` or
+  `percent`. A missing price or change column gets a plain line, and that
+  symbol stays on Yahoo.
+- **Fallback:** if the call fails, or a symbol has no row, that symbol is
+  fetched from Yahoo. Each row shows a small `CW` or `Yahoo` mark, and the panel
+  prints the reason under the Data section.
+- **Key:** stored in `%APPDATA%\Tickerbar\config.json` as you typed it, and
+  never anywhere else. It is sent only in the query string of a v1 call, and it
+  is replaced by `••••` in every message the app can show.
+- **Errors:** 401 (bad user id or key), 403 (no API access on the plan), 404
+  (unknown chart list), 429 (slow down) and a timeout each get a plain line.
 
-The data answer is not in the OpenAPI document, so the app finds the usual
-field names (`price`, `previousClose`, `open`, `dayHigh`, `dayLow`, `volume`,
-`time`) at any depth. `tb-cli --cw-data CONFIG SYMBOL` prints the raw answer
-once with the token hidden, to check the shape against a real one.
+`tb-cli --cw-toplist CONFIG` prints the raw answer once with the key hidden, so
+the column keys of a real chart list are known.
 
 ## Panel input
 

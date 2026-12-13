@@ -61,10 +61,13 @@ pub struct Config {
     /// Which feed answers the quotes.
     #[serde(default)]
     pub source: Source,
-    /// The ChartsWatcher API token. Kept here, as the user typed it, and only
-    /// ever sent in the `Authorization` header.
+    /// The ChartsWatcher user id. Kept here, as the user typed it.
     #[serde(default)]
-    pub cw_token: String,
+    pub cw_user: String,
+    /// The ChartsWatcher API key. Kept here only, and only ever sent in the
+    /// query string of a v1 call.
+    #[serde(default, alias = "cw_token")]
+    pub cw_key: String,
     /// The saved stock-info configuration id.
     #[serde(default)]
     pub cw_config: String,
@@ -86,7 +89,8 @@ impl Default for Config {
             monitor: None,
             positions: BTreeMap::new(),
             source: Source::Yahoo,
-            cw_token: String::new(),
+            cw_user: String::new(),
+            cw_key: String::new(),
             cw_config: String::new(),
         }
     }
@@ -142,7 +146,8 @@ impl Config {
         if !POLL_CHOICES.contains(&self.poll_secs) {
             self.poll_secs = 2;
         }
-        self.cw_token = self.cw_token.trim().to_string();
+        self.cw_user = self.cw_user.trim().to_string();
+        self.cw_key = self.cw_key.trim().to_string();
         self.cw_config = self.cw_config.trim().to_string();
         self.stocks.retain(|s| !s.symbol.trim().is_empty());
         for stock in &mut self.stocks {

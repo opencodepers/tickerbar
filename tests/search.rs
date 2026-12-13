@@ -2,7 +2,6 @@
 
 use tickerbar::app::{App, Clipboard};
 use tickerbar::config::{Config, Source};
-use tickerbar::cw::CwConfig;
 
 fn offline() -> App {
     let mut app = App::with_config(Config::default());
@@ -157,8 +156,8 @@ impl Clipboard for Stub {
 fn the_paste_action_fills_the_token_from_the_clipboard() {
     let mut app = App::with_config(Config::default());
     app.clipboard = Box::new(Stub("  cwt_9f2ab7d4e1  "));
-    app.paste_token();
-    assert_eq!(app.cw_token, "cwt_9f2ab7d4e1");
+    app.paste_key();
+    assert_eq!(app.cw_key, "cwt_9f2ab7d4e1");
 }
 
 #[test]
@@ -166,8 +165,8 @@ fn a_paste_event_goes_into_the_token_and_the_search_field() {
     let mut app = App::with_config(Config::default());
     // Ctrl+V with the token field focused: the event is taken, not inserted twice.
     app.paste_pending = Some("cwt_abcdef\n".to_string());
-    app.paste_token();
-    assert_eq!(app.cw_token, "cwt_abcdef");
+    app.paste_key();
+    assert_eq!(app.cw_key, "cwt_abcdef");
     // A paste into the search field runs the search at once.
     app.clipboard = Box::new(Stub("tlsa"));
     let text = app.take_paste().expect("a paste");
@@ -183,17 +182,11 @@ fn the_data_section_is_hidden_for_yahoo() {
     let yahoo = app.data_height();
     let yahoo_panel = app.panel_height();
     app.cfg.source = Source::ChartsWatcher;
-    app.cw_configs = vec![CwConfig {
-        id: "cfg_1".to_string(),
-        name: "Megacaps".to_string(),
-    }];
     app.cw_config = "cfg_1".to_string();
     let charts = app.data_height();
     assert!(
         charts > yahoo,
-        "ChartsWatcher adds the token and chart rows: {charts} vs {yahoo}"
+        "ChartsWatcher adds the user id, key and chart rows: {charts} vs {yahoo}"
     );
     assert!(app.panel_height() > yahoo_panel);
-    // The dropdown shows the saved name, never the id.
-    assert_eq!(app.picked_chart_label(), "Megacaps");
 }

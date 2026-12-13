@@ -1,13 +1,14 @@
 //! Drawing for the bar, the panel and the tooltip, using Meridian tokens.
 
-use crate::app::{App, BAR_H, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
-use crate::config::{POLL_CHOICES, Source};
+use crate::app::{App, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
+use crate::config::{POLL_CHOICES, Source, WidthMode};
 use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand, pos2, vec2,
 };
+use std::time::Duration;
 
 const PAD: f32 = 12.0;
 const PANEL_PAD: f32 = 12.0;
@@ -21,8 +22,6 @@ const SETTINGS_H: f32 = 26.0;
 const SETTINGS_GAP: f32 = 12.0;
 const SETTING_ROW_H: f32 = 30.0;
 const FOOTER_H: f32 = 46.0;
-/// One row of the saved-config dropdown.
-const CONFIG_H: f32 = 22.0;
 /// The Test and Save row.
 const BUTTON_H: f32 = 26.0;
 /// The `--debug-input` line.
@@ -37,20 +36,18 @@ const SOURCE_W: f32 = 190.0;
 const LABEL_W: f32 = 58.0;
 /// Show and Paste, inside the token row.
 const TOKEN_ACTIONS_W: f32 = 100.0;
-/// The chart-list dropdown.
-const PICK_W: f32 = 140.0;
-/// The `Load my charts` button.
-const LOAD_W: f32 = 106.0;
+/// The hint and the value in a text field.
+const FIELD_TEXT: f32 = 14.0;
 
 /// One source of truth for the panel's height, used by the window and the renderer.
-/// Height of the Data block: label, Source, Token, Config, the dropdown,
+/// Height of the Data block: label, Source, User ID, API key, Chart list,
 /// the buttons, and the fallback line when there is one.
-pub(crate) fn data_height(chartswatcher: bool, rows: usize, fallback: bool) -> f32 {
+pub(crate) fn data_height(chartswatcher: bool, fallback: bool) -> f32 {
     let mut height = SETTINGS_GAP + SETTING_ROW_H + GREY_H;
     if chartswatcher {
-        height += SETTING_ROW_H + GREY_H; // token row, its grey line
-        height += SETTING_ROW_H + GREY_H; // charts row, its grey line
-        height += rows as f32 * CONFIG_H;
+        height += SETTING_ROW_H + GREY_H; // user id, its grey line
+        height += SETTING_ROW_H + GREY_H; // api key, its grey line
+        height += SETTING_ROW_H + GREY_H; // chart list, its grey line
         height += BUTTON_H;
         if fallback {
             height += GREY_H;
@@ -172,9 +169,101 @@ impl App {
     pub(crate) fn bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = self.palette;
         let full = ui.max_rect();
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+        let clock_text = format!("Local Time: {}", fmt_local_now());
+        let clock_w = Self::text_width(ui, &clock_text, theme::f_clock());
+        let row_h = crate::strip::ROW_H;
+        // One block, measured but not yet placed.
+        struct Piece {
+            symbol: String,
+            price: String,
+            change: String,
+            pct: String,
+            after: Option<String>,
+            colour: Color32,
+            has_quote: bool,
+            stale: bool,
+            candles: Vec<f32>,
+            width: f32,
+        }
+        let gap = 7.0;
+        let mut pieces: Vec<Piece> = Vec::with_capacity(self.entries.len());
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            let symbol = entry.symbol.clone();
+            let colour = self.pulsed(&symbol, self.quote_color(entry));
+            let has_quote = entry.quote.is_some();
+            let stale = self.is_stale(entry);
+            let (price, change, pct, after) = match &entry.quote {
+                Some(q) => (
+                    q.price_str(),
+                    q.change_str(),
+                    q.pct_str(),
+                    if self.cfg.show_after_hours { q.after_str() } else { None },
+                ),
+                None => ("fetch failed".to_string(), String::new(), String::new(), None),
+            };
+            let sym_w = Self::text_width(ui, &symbol, theme::f_symbol());
+            let price_w = Self::text_width(ui, &price, theme::f_price());
+            let change_w = if change.is_empty() {
+                0.0
+            } else {
+                Self::text_width(ui, &change, theme::f_change())
+            };
+            let pct_w = if pct.is_empty() {
+                0.0
+            } else {
+                Self::text_width(ui, &pct, theme::f_change())
+            };
+            let after_w = after
+                .as_ref()
+                .map(|text| Self::text_width(ui, text, theme::f_after()) + 6.0)
+                .unwrap_or(0.0);
+            let candles: Vec<f32> = entry.quote.as_ref().map(|q| q.candles.clone()).unwrap_or_default();
+            let spark_extra = if candles.len() >= 2 { SPARK_W + 8.0 } else { 0.0 };
+            let width = sym_w + gap + price_w + gap + change_w + 5.0 + pct_w + after_w + 26.0 + spark_extra;
+            pieces.push(Piece {
+                symbol,
+                price,
+                change,
+                pct,
+                after,
+                colour,
+                has_quote,
+                stale,
+                candles,
+                width,
+            });
+        }
+        let widths: Vec<f32> = pieces.iter().map(|piece| piece.width).collect();
+        // The strip starts right of the drag handle and the menu glyph.
+        let strip_left = full.left() + 9.0 + 14.0 + 4.0 + 18.0 + 12.0;
+        let strip = crate::strip::layout(
+            self.cfg.width_mode,
+            full,
+            strip_left,
+            &widths,
+            clock_w,
+            self.strip_scroll,
+        );
+        // The Fit strip moves left, slowly. It stops under the pointer, and a
+        // strip that fits never moves at all.
+        if strip.scrolls() {
+            let hovering = ctx
+                .pointer_hover_pos()
+                .is_some_and(|pos| self.block_rects.iter().any(|rect| rect.contains(pos)));
+            if hovering {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            } else if self.cfg.width_mode == WidthMode::Fit {
+                let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05) as f32;
+                self.strip_scroll = (self.strip_scroll + dt * crate::strip::SCROLL_SPEED).rem_euclid(strip.period);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        self.bar_rows = strip.rows;
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), strip.height()));
         let painter = ui.painter().with_clip_rect(bar);
         painter.rect_filled(bar, 0.0, p.bg);
+        // The bottom line sits on the last row, however many rows there are.
         painter.rect_filled(
             Rect::from_min_size(pos2(bar.left(), bar.bottom() - 1.0), vec2(bar.width(), 1.0)),
             0.0,
@@ -185,9 +274,8 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
         let mut child_click = false;
-        let cy = bar.center().y;
         // Drag handle + menu glyph.
-        let handle = Rect::from_min_size(pos2(bar.left() + 9.0, bar.top()), vec2(14.0, BAR_H));
+        let handle = Rect::from_min_size(pos2(bar.left() + 9.0, bar.top()), vec2(14.0, row_h));
         let drag = ui.interact(handle, ui.scope_id().with("bar-drag"), Sense::drag());
         if drag.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -196,7 +284,7 @@ impl App {
             ctx.set_cursor_icon(egui::CursorIcon::Grab);
         }
         paint_drag_handle(&painter, handle.center(), p.faint);
-        let menu_rect = Rect::from_min_size(pos2(handle.right() + 4.0, bar.top()), vec2(18.0, BAR_H));
+        let menu_rect = Rect::from_min_size(pos2(handle.right() + 4.0, bar.top()), vec2(18.0, row_h));
         let menu = ui.interact(menu_rect, ui.scope_id().with("bar-menu"), Sense::click());
         if menu.hovered() {
             painter.rect_filled(
@@ -211,50 +299,17 @@ impl App {
             child_click = true;
             self.toggle_panel(self.now);
         }
-        let mut x = menu_rect.right() + 12.0;
+        // Blocks, clipped to the strip: nothing reaches the clock.
         self.block_rects.clear();
         let mut detail_pick: Option<usize> = None;
-        for index in 0..self.entries.len() {
-            let entry = &self.entries[index];
-            let symbol = entry.symbol.clone();
-            let color = self.quote_color(entry);
-            let has_quote = entry.quote.is_some();
-            let stale = self.is_stale(entry);
-            let (price_text, change_text, pct_text, after_text) = match &entry.quote {
-                Some(q) => (
-                    q.price_str(),
-                    q.change_str(),
-                    q.pct_str(),
-                    if self.cfg.show_after_hours { q.after_str() } else { None },
-                ),
-                None => ("fetch failed".to_string(), String::new(), String::new(), None),
-            };
-            let colour = self.pulsed(&symbol, color);
-            let sym_font = theme::f_symbol();
-            let price_font = theme::f_price();
-            let change_font = theme::f_change();
-            let after_font = theme::f_after();
-            let sym_w = Self::text_width(ui, &symbol, sym_font.clone());
-            let price_w = Self::text_width(ui, &price_text, price_font.clone());
-            let change_w = if change_text.is_empty() {
-                0.0
-            } else {
-                Self::text_width(ui, &change_text, change_font.clone())
-            };
-            let pct_w = if pct_text.is_empty() {
-                0.0
-            } else {
-                Self::text_width(ui, &pct_text, change_font.clone())
-            };
-            let after_w = after_text
-                .as_ref()
-                .map(|t| Self::text_width(ui, t, after_font.clone()) + 6.0)
-                .unwrap_or(0.0);
-            let spark_len = entry.quote.as_ref().map(|q| q.candles.len()).unwrap_or(0);
-            let spark_extra = if spark_len >= 2 { SPARK_W + 8.0 } else { 0.0 };
-            let gap = 7.0;
-            let block_w = sym_w + gap + price_w + gap + change_w + 5.0 + pct_w + after_w + 26.0 + spark_extra;
-            let block = Rect::from_min_size(pos2(x, bar.top()), vec2(block_w, BAR_H));
+        let strip_clip = Rect::from_min_size(
+            pos2(strip.area.left(), bar.top()),
+            vec2(strip.area.width(), strip.height()),
+        );
+        let strip_painter = painter.with_clip_rect(strip_clip);
+        for (index, block) in strip.blocks.clone() {
+            let piece = &pieces[index];
+            let cy = block.center().y;
             let hover = ui.interact(block, ui.scope_id().with(("bar-stock", index)), Sense::click_and_drag());
             if hover.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -271,47 +326,65 @@ impl App {
             if hover.hovered() && card_open {
                 painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
             }
-            let mut tx = x;
-            txt(&painter, tx, cy, &symbol, sym_font, p.text);
-            tx += sym_w + gap;
+            let mut tx = block.left();
+            txt(&strip_painter, tx, cy, &piece.symbol, theme::f_symbol(), p.text);
+            tx += Self::text_width(ui, &piece.symbol, theme::f_symbol()) + gap;
+            let price_w = Self::text_width(ui, &piece.price, theme::f_price());
             txt(
-                &painter,
+                &strip_painter,
                 tx,
                 cy + 0.5,
-                &price_text,
-                price_font,
-                if has_quote { colour } else { p.danger },
+                &piece.price,
+                theme::f_price(),
+                if piece.has_quote { piece.colour } else { p.danger },
             );
-            if !change_text.is_empty() {
-                tx += price_w + gap;
-                txt(&painter, tx, cy + 0.5, &change_text, change_font.clone(), colour);
-                tx += change_w + 5.0;
-                txt(&painter, tx, cy + 0.5, &pct_text, change_font, colour);
-                tx += pct_w;
+            tx += price_w;
+            if !piece.change.is_empty() {
+                tx += gap;
+                txt(
+                    &strip_painter,
+                    tx,
+                    cy + 0.5,
+                    &piece.change,
+                    theme::f_change(),
+                    piece.colour,
+                );
+                tx += Self::text_width(ui, &piece.change, theme::f_change()) + 5.0;
+                txt(
+                    &strip_painter,
+                    tx,
+                    cy + 0.5,
+                    &piece.pct,
+                    theme::f_change(),
+                    piece.colour,
+                );
+                tx += Self::text_width(ui, &piece.pct, theme::f_change());
             }
-            if let Some(after) = &after_text {
-                txt(&painter, tx + 6.0, cy + 0.5, after, after_font, colour);
+            if let Some(after) = &piece.after {
+                txt(
+                    &strip_painter,
+                    tx + 6.0,
+                    cy + 0.5,
+                    after,
+                    theme::f_after(),
+                    piece.colour,
+                );
             }
-            if let Some(candles) = entry.quote.as_ref().map(|q| q.candles.as_slice())
-                && candles.len() >= 2
-            {
+            if piece.candles.len() >= 2 {
                 let spark = Rect::from_min_size(pos2(block.right() - 22.0 - SPARK_W, cy - 6.0), vec2(SPARK_W, 12.0));
-                sparkline(&painter, spark, candles, colour, 1.1);
+                sparkline(&strip_painter, spark, &piece.candles, piece.colour, 1.1);
             }
-            if stale && has_quote {
+            if piece.stale && piece.has_quote {
                 painter.circle_filled(pos2(block.right() - 10.0, cy), 2.0, p.muted);
             }
             self.block_rects.push(block);
-            x += block_w;
         }
         if let Some(index) = detail_pick {
             self.toggle_detail(index);
         }
-        // Refresh, dividers and the local clock.
-        x += 4.0;
-        Self::paint_divider(&painter, x, cy, p.line_strong);
-        x += 12.0;
-        let refresh = Rect::from_min_size(pos2(x, bar.top() + 6.0), vec2(18.0, 18.0));
+        // Divider, refresh and the clock's own slot, measured from its text.
+        Self::paint_divider(&painter, strip.divider_x, bar.center().y, p.line_strong);
+        let refresh = strip.refresh;
         let refresh_resp = ui.interact(refresh, ui.scope_id().with("bar-refresh"), Sense::click());
         if refresh_resp.hovered() {
             painter.rect_filled(refresh, R_SM, p.surface_2);
@@ -335,21 +408,20 @@ impl App {
             self.last_attempt = None;
             self.need_fetch = true;
         }
-        x = refresh.right() + 12.0;
-        Self::paint_divider(&painter, x, cy, p.line_strong);
-        x += 12.0;
-        let clock = format!("Local Time: {}", fmt_local_now());
-        let (label, value) = clock.split_at("Local Time:".len());
-        let clock_w = Self::text_width(ui, &clock, theme::f_clock());
-        // Keep the clock clear of the theme and close glyphs when the blocks
-        // are wide, instead of letting it run under them.
-        let x = x.min(bar.right() - 62.0 - clock_w).max(bar.left() + 8.0);
-        txt(&painter, x, cy, label, theme::f_clock(), p.faint);
-        let label_w = Self::text_width(ui, label, theme::f_clock());
-        txt(&painter, x + label_w, cy, value, theme::f_clock(), p.muted);
-        let content_right = x + clock_w;
+        let (label, value) = clock_text.split_at("Local Time:".len());
+        let value_w = Self::text_width(ui, value, theme::f_clock());
+        let clock_right = strip.clock.right();
+        txt_r(&painter, clock_right, bar.center().y, value, theme::f_clock(), p.muted);
+        txt_r(
+            &painter,
+            clock_right - value_w,
+            bar.center().y,
+            label,
+            theme::f_clock(),
+            p.faint,
+        );
         // Right cluster: theme toggle + close.
-        let close_rect = Rect::from_min_size(pos2(bar.right() - 28.0, bar.top() + 6.0), vec2(18.0, 18.0));
+        let close_rect = Rect::from_min_size(pos2(bar.right() - 28.0, bar.center().y - 9.0), vec2(18.0, 18.0));
         let close = ui.interact(close_rect, ui.scope_id().with("bar-close"), Sense::click());
         if close.hovered() {
             painter.rect_filled(close_rect, R_SM, p.surface_2);
@@ -360,7 +432,7 @@ impl App {
             child_click = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        let theme_rect = Rect::from_min_size(pos2(close_rect.left() - 26.0, bar.top() + 6.0), vec2(18.0, 18.0));
+        let theme_rect = Rect::from_min_size(pos2(close_rect.left() - 26.0, bar.center().y - 9.0), vec2(18.0, 18.0));
         let theme_resp = ui.interact(theme_rect, ui.scope_id().with("bar-theme"), Sense::click());
         if theme_resp.hovered() {
             painter.rect_filled(theme_rect, R_SM, p.surface_2);
@@ -375,8 +447,18 @@ impl App {
         if background.clicked() && !child_click && self.panel_open {
             self.close_panel();
         }
-        // Width for fit-content mode: content plus the right cluster.
-        self.bar_width = (content_right + 12.0 + 56.0 - bar.left()).max(260.0);
+        // Width for fit-content mode: the blocks, the refresh, the clock slot
+        // and the right cluster, all measured.
+        let content_w = (strip_left - full.left())
+            + strip.period
+            + crate::strip::DIVIDER_PAD
+            + crate::strip::CLOCK_PAD
+            + 18.0
+            + crate::strip::CLOCK_PAD * 2.0
+            + clock_w
+            + crate::strip::RIGHT_W
+            + 12.0;
+        self.bar_width = content_w.max(260.0);
         if self.force_hover.is_some() {
             self.hover = self.force_hover;
         }
@@ -405,7 +487,7 @@ impl App {
             .map(|r| r.left())
             .unwrap_or(full.left() + 60.0);
         let x = block_x.min(full.right() - width - 6.0).max(full.left() + 6.0);
-        let rect = Rect::from_min_size(pos2(x, BAR_H + 4.0), vec2(width, self.tooltip_height()));
+        let rect = Rect::from_min_size(pos2(x, self.bar_height() + 4.0), vec2(width, self.tooltip_height()));
         let painter = ui.painter().with_clip_rect(full);
         shadow(&painter, rect, p, self.cfg.theme);
         painter.rect_filled(rect, corner(R_MD), p.surface_2);
@@ -485,7 +567,10 @@ impl App {
             .map(|r| r.left())
             .unwrap_or(full.left() + 60.0);
         let x = block_x.min(full.right() - DETAIL_W - 6.0).max(full.left() + 6.0);
-        let rect = Rect::from_min_size(pos2(x, BAR_H + PANEL_GAP), vec2(DETAIL_W, self.detail_height()));
+        let rect = Rect::from_min_size(
+            pos2(x, self.bar_height() + PANEL_GAP),
+            vec2(DETAIL_W, self.detail_height()),
+        );
         let frame = ui.painter().with_clip_rect(full);
         shadow(&frame, rect, p, self.cfg.theme);
         frame.rect_filled(rect, corner(R_LG), p.surface_2);
@@ -687,7 +772,7 @@ impl App {
         let slide = (1.0 - eased) * 12.0;
         let p = self.palette.faded(eased);
         let full = ui.max_rect();
-        let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), self.bar_height()));
         let panel = Rect::from_min_size(
             pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
             vec2(self.panel_w, height),
@@ -842,7 +927,7 @@ impl App {
         // Ctrl+V in the search field, from the paste taken at the top of the frame.
         if response.has_focus() {
             self.paste_target = crate::app::PasteTarget::Search;
-            if let Some(text) = self.take_paste() {
+            if let Some(text) = self.take_paste_event() {
                 self.paste_search(&text);
             }
         }
@@ -1079,36 +1164,42 @@ impl App {
             );
         }
         y += SETTING_ROW_H;
-        let hint = "ChartsWatcher needs a token and a chart list. Yahoo needs nothing.";
+        let hint = "ChartsWatcher reads a saved chart list. Yahoo needs nothing.";
         let hint = truncate(ui, hint, theme::f_text(11.0), right - left);
         txt(&painter, left, y + GREY_H / 2.0, hint, theme::f_text(11.0), p.faint);
         y += GREY_H;
         if self.cfg.source == Source::ChartsWatcher {
-            // Token: masked, with Show and Paste inside the same row.
-            txt(&painter, left, y + 14.0, "Token", theme::f_text(11.5), p.muted);
-            let token_rect = Rect::from_min_size(pos2(left + LABEL_W, y + 3.0), vec2(right - (left + LABEL_W), 24.0));
-            painter.rect_filled(token_rect, corner(R_MD), p.surface_2);
-            self.register_passive("token-field", token_rect);
+            // User ID: plain text, as the account page shows it.
+            txt(&painter, left, y + 14.0, "User ID", theme::f_text(11.5), p.muted);
+            let user_rect = Rect::from_min_size(pos2(left + LABEL_W, y + 3.0), vec2(right - (left + LABEL_W), 24.0));
+            painter.rect_filled(user_rect, corner(R_MD), p.surface_2);
+            self.register_passive("user-field", user_rect);
+            let user_edit = Rect::from_min_size(
+                pos2(user_rect.left() + 8.0, user_rect.top()),
+                vec2(user_rect.width() - 16.0, 24.0),
+            );
+            let _ = text_field(ui, user_edit, &mut self.cw_user, "UserID", false, p);
+            y += SETTING_ROW_H;
+            let line = "Your UserID from the account page.";
+            let line = truncate(ui, line, theme::f_text(11.0), right - left);
+            txt(&painter, left, y + GREY_H / 2.0, line, theme::f_text(11.0), p.faint);
+            y += GREY_H;
+            // API key: masked, with Show and Paste inside the same row.
+            txt(&painter, left, y + 14.0, "API key", theme::f_text(11.5), p.muted);
+            let key_rect = Rect::from_min_size(pos2(left + LABEL_W, y + 3.0), vec2(right - (left + LABEL_W), 24.0));
+            painter.rect_filled(key_rect, corner(R_MD), p.surface_2);
+            self.register_passive("token-field", key_rect);
             let edit_rect = Rect::from_min_size(
-                pos2(token_rect.left() + 8.0, token_rect.top()),
-                vec2(token_rect.width() - 16.0 - TOKEN_ACTIONS_W, 24.0),
+                pos2(key_rect.left() + 8.0, key_rect.top()),
+                vec2(key_rect.width() - 16.0 - TOKEN_ACTIONS_W, 24.0),
             );
-            let response = ui.put(
-                edit_rect,
-                egui::TextEdit::singleline(&mut self.cw_token)
-                    .frame(egui::Frame::NONE)
-                    .font(theme::f_mono(11.0))
-                    .text_color(p.text)
-                    .password(!self.cw_show_token)
-                    .hint_text(egui::RichText::new("ChartsWatcher token").color(p.faint))
-                    .desired_width(edit_rect.width()),
-            );
+            let response = text_field(ui, edit_rect, &mut self.cw_key, "API key", !self.cw_show_key, p);
             // Ctrl+V in this field: egui's own paste can miss the window, so
             // take the event here and keep it from the text field twice.
             if response.has_focus() {
                 self.paste_target = crate::app::PasteTarget::Token;
-                if let Some(text) = self.take_paste() {
-                    self.put_token(&text);
+                if let Some(text) = self.take_paste_event() {
+                    self.put_key(&text);
                 }
             }
             let show_rect = Rect::from_min_size(pos2(right - 92.0, y + 4.0), vec2(38.0, 22.0));
@@ -1119,13 +1210,13 @@ impl App {
             painter.text(
                 show_rect.center(),
                 Align2::CENTER_CENTER,
-                if self.cw_show_token { "Hide" } else { "Show" },
+                if self.cw_show_key { "Hide" } else { "Show" },
                 theme::f_mono(10.0),
                 if show.hovered() { p.text } else { p.faint },
             );
-            self.track("show-token", show_rect, show.clicked(), ctx);
+            self.track("show-key", show_rect, show.clicked(), ctx);
             if show.clicked() {
-                self.cw_show_token = !self.cw_show_token;
+                self.cw_show_key = !self.cw_show_key;
             }
             let paste_rect = Rect::from_min_size(pos2(right - 48.0, y + 4.0), vec2(48.0, 22.0));
             let paste = ui.interact(paste_rect, ui.scope_id().with("cw-paste"), Sense::click());
@@ -1139,85 +1230,34 @@ impl App {
                 theme::f_mono(10.0),
                 if paste.hovered() { p.text } else { p.faint },
             );
-            self.track("paste-token", paste_rect, paste.clicked(), ctx);
+            self.track("paste-key", paste_rect, paste.clicked(), ctx);
             if paste.clicked() {
-                self.paste_token();
+                self.paste_key();
             }
             y += SETTING_ROW_H;
             let line = "From your ChartsWatcher account page. Stays on this PC.";
             let line = truncate(ui, line, theme::f_text(11.0), right - left);
             txt(&painter, left, y + GREY_H / 2.0, line, theme::f_text(11.0), p.faint);
             y += GREY_H;
-            // Charts: the button loads the saved chart lists by name.
-            txt(&painter, left, y + 14.0, "Charts", theme::f_text(11.5), p.muted);
-            let pick_rect = Rect::from_min_size(pos2(right - PICK_W, y + 3.0), vec2(PICK_W, 24.0));
-            let pick_clicked = small_button(ui, &painter, pick_rect, &self.picked_chart_label(), p);
-            self.track("chart-pick", pick_rect, pick_clicked, ctx);
-            if pick_clicked {
-                self.cw_show_list = !self.cw_show_list;
-            }
-            let load_rect = Rect::from_min_size(pos2(right - PICK_W - 8.0 - LOAD_W, y + 3.0), vec2(LOAD_W, 24.0));
-            let load = small_button(
-                ui,
-                &painter,
-                load_rect,
-                if self.cw_listing {
-                    "Loading\u{2026}"
-                } else {
-                    "Load my charts"
-                },
-                p,
+            // Chart list: the id of the saved toplist that holds the prices.
+            txt(&painter, left, y + 14.0, "Chart list", theme::f_text(11.5), p.muted);
+            let list_rect = Rect::from_min_size(pos2(left + LABEL_W, y + 3.0), vec2(right - (left + LABEL_W), 24.0));
+            painter.rect_filled(list_rect, corner(R_MD), p.surface_2);
+            self.register_passive("chart-field", list_rect);
+            let list_edit = Rect::from_min_size(
+                pos2(list_rect.left() + 8.0, list_rect.top()),
+                vec2(list_rect.width() - 16.0, 24.0),
             );
-            self.track("load-charts", load_rect, load, ctx);
-            if load {
-                self.list_configs();
-            }
+            let _ = text_field(ui, list_edit, &mut self.cw_config, "Toplist config id", false, p);
             y += SETTING_ROW_H;
-            let line = "A chart list is the saved list of charts on your account.";
+            let line = "The id of the saved chart list with the prices.";
             let line = truncate(ui, line, theme::f_text(11.0), right - left);
             txt(&painter, left, y + GREY_H / 2.0, line, theme::f_text(11.0), p.faint);
             y += GREY_H;
-            if self.cw_show_list && !self.cw_configs.is_empty() {
-                let rows: Vec<(usize, String, String)> = self
-                    .cw_configs
-                    .iter()
-                    .take(5)
-                    .enumerate()
-                    .map(|(index, config)| (index, config.name.clone(), config.id.clone()))
-                    .collect();
-                for (index, name, id) in rows {
-                    let row = Rect::from_min_size(pos2(left + LABEL_W, y), vec2(right - (left + LABEL_W), CONFIG_H));
-                    let resp = ui.interact(row, ui.scope_id().with(("cw-config", index)), Sense::click());
-                    if resp.hovered() {
-                        painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), R_SM, p.surface_3);
-                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let picked = id == self.cw_config;
-                    let name = truncate(ui, &name, theme::f_text(11.0), row.width() - 8.0);
-                    txt(
-                        &painter,
-                        row.left() + 4.0,
-                        y + CONFIG_H / 2.0,
-                        name,
-                        theme::f_text(11.0),
-                        if picked { p.text } else { p.muted },
-                    );
-                    let clicked = resp.clicked();
-                    self.track(format!("chart:{id}"), row, clicked, ctx);
-                    if clicked {
-                        self.pick_config(index);
-                    }
-                    y += CONFIG_H;
-                }
-            }
             let test_rect = Rect::from_min_size(pos2(right - 124.0, y + 2.0), vec2(58.0, 22.0));
             let save_rect = Rect::from_min_size(pos2(right - 60.0, y + 2.0), vec2(60.0, 22.0));
             if let Some(line) = self.cw_test.clone() {
-                let colour = if self.cw_configs_err.is_some() {
-                    p.danger
-                } else {
-                    p.faint
-                };
+                let colour = if self.cw_err.is_some() { p.danger } else { p.faint };
                 let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
                 txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
             }
@@ -1290,7 +1330,7 @@ impl App {
         // it is the field in use, otherwise the search field.
         if let Some(text) = self.paste_pending.take() {
             if self.paste_target == crate::app::PasteTarget::Token && self.cfg.source == Source::ChartsWatcher {
-                self.put_token(&text);
+                self.put_key(&text);
             } else {
                 self.paste_search(&text);
             }
@@ -1304,6 +1344,28 @@ fn txt(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontI
 
 fn txt_r(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontId, color: Color32) {
     painter.text(pos2(x, y), Align2::RIGHT_CENTER, text, font, color);
+}
+
+/// One single-line field. Its inner rect is centred on whole pixels, so the
+/// hint and the value share one line, at one 14 px size.
+fn text_field(ui: &mut Ui, rect: Rect, value: &mut String, hint: &str, password: bool, p: Palette) -> Response {
+    let centre = rect.center();
+    let size = vec2(rect.width().max(1.0), 18.0);
+    let inner = Rect::from_min_size(
+        pos2((centre.x - size.x / 2.0).round(), (centre.y - size.y / 2.0).round()),
+        size,
+    );
+    ui.put(
+        inner,
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .font(theme::f_mono(FIELD_TEXT))
+            .text_color(p.text)
+            .password(password)
+            .hint_text(egui::RichText::new(hint).font(theme::f_mono(FIELD_TEXT)).color(p.faint))
+            .align(Align2::LEFT_CENTER)
+            .desired_width(inner.width()),
+    )
 }
 
 fn truncate(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {

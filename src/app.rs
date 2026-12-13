@@ -1,7 +1,7 @@
 //! Application state: config, quotes, fetches, window geometry.
 
 use crate::config::{Config, Source, WidthMode};
-use crate::cw::{self, CwConfig};
+use crate::cw;
 use crate::model::Quote;
 use crate::proto::Pricing;
 use crate::stream::{Stream, StreamEvent, StreamState};
@@ -112,13 +112,12 @@ pub struct App {
     /// The field that had focus last: the fallback for an unclaimed paste.
     pub paste_target: PasteTarget,
     /// ChartsWatcher fields as the panel edits them, before Save.
-    pub cw_token: String,
+    pub cw_user: String,
+    pub cw_key: String,
     pub cw_config: String,
-    pub cw_show_token: bool,
-    pub cw_show_list: bool,
-    /// The saved config list, kept in memory. Never fetched on a poll.
-    pub cw_configs: Vec<CwConfig>,
-    pub cw_configs_err: Option<String>,
+    pub cw_show_key: bool,
+    /// Set when the last auth check failed, so the line reads as an error.
+    pub cw_err: Option<String>,
     pub cw_listing: bool,
     /// The last Test connection line, or a plain error.
     pub cw_test: Option<String>,
@@ -146,6 +145,10 @@ pub struct App {
     pub fetching: bool,
     pub need_fetch: bool,
     pub bar_width: f32,
+    /// One row, or two when the Full strip wraps.
+    pub bar_rows: usize,
+    /// How far the Fit strip has scrolled, in points.
+    pub strip_scroll: f32,
     /// Screen rects of the stock blocks, filled while the bar is drawn.
     pub block_rects: Vec<egui::Rect>,
     pub requested_size: Vec2,
@@ -269,7 +272,8 @@ impl App {
             })
             .collect();
         let palette = Palette::of(cfg.theme);
-        let cw_token = cfg.cw_token.clone();
+        let cw_user = cfg.cw_user.clone();
+        let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
         Self {
             cfg,
@@ -296,12 +300,11 @@ impl App {
             clipboard: Box::new(SystemClipboard),
             paste_pending: None,
             paste_target: PasteTarget::Search,
-            cw_token,
+            cw_user,
+            cw_key,
             cw_config,
-            cw_show_token: false,
-            cw_show_list: false,
-            cw_configs: Vec::new(),
-            cw_configs_err: None,
+            cw_show_key: false,
+            cw_err: None,
             cw_listing: false,
             cw_test: None,
             cw_fallback: None,
@@ -322,6 +325,8 @@ impl App {
             fetching: false,
             need_fetch: true,
             bar_width: 640.0,
+            bar_rows: 1,
+            strip_scroll: 0.0,
             block_rects: Vec::new(),
             requested_size: Vec2::new(0.0, BAR_H),
             headless: false,
@@ -525,9 +530,9 @@ impl App {
                 self.apply_results(msg.results, now, at);
             }
         }
-        while let Ok(msg) = self.fetcher.configs_rx.try_recv() {
+        while let Ok(msg) = self.fetcher.checks_rx.try_recv() {
             if msg.seq == self.cw_pending {
-                self.apply_configs(msg.result);
+                self.apply_check(msg.result);
             }
         }
         while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
@@ -545,8 +550,8 @@ impl App {
         let mut any_ok = false;
         let mut fallback = None;
         // Redact with both the saved and the typed token.
-        let saved = self.cfg.cw_token.clone();
-        let typed = self.cw_token.clone();
+        let saved = self.cfg.cw_key.clone();
+        let typed = self.cw_key.clone();
         for QuoteResult {
             symbol,
             result,
@@ -705,23 +710,28 @@ impl App {
         true
     }
 
-    /// Take the paste that arrived this frame, or read the clipboard.
+    /// The paste event that arrived this frame. A field with focus must not read
+    /// the clipboard on its own: that would paste on every frame.
+    pub fn take_paste_event(&mut self) -> Option<String> {
+        self.paste_pending.take().filter(|text| !text.is_empty())
+    }
+
+    /// Take the paste that arrived this frame, or read the clipboard. Only a
+    /// Paste action calls this.
     pub fn take_paste(&mut self) -> Option<String> {
-        if let Some(text) = self.paste_pending.take().filter(|text| !text.is_empty()) {
-            return Some(text);
-        }
-        self.clipboard.read().filter(|text| !text.is_empty())
+        self.take_paste_event()
+            .or_else(|| self.clipboard.read().filter(|text| !text.is_empty()))
     }
 
-    /// The `Paste` action beside the token: read the clipboard into the field.
-    pub fn paste_token(&mut self) {
+    /// The `Paste` action beside the key: read the clipboard into the field.
+    pub fn paste_key(&mut self) {
         if let Some(text) = self.take_paste() {
-            self.put_token(&text);
+            self.put_key(&text);
         }
     }
 
-    /// A token is one line, no spaces around it.
-    pub fn put_token(&mut self, text: &str) {
+    /// A key is one line, no spaces around it.
+    pub fn put_key(&mut self, text: &str) {
         let clean: String = text
             .lines()
             .next()
@@ -733,8 +743,8 @@ impl App {
         if clean.is_empty() {
             return;
         }
-        self.cw_token = clean;
-        self.cw_configs_err = None;
+        self.cw_key = clean;
+        self.cw_err = None;
     }
 
     /// Pasted into the search field: the text lands after what is typed.
@@ -745,15 +755,6 @@ impl App {
         }
         self.add_text.push_str(clean.trim());
         self.update_search(self.now);
-    }
-
-    /// The label on the chart-list dropdown: the chosen name, or a plain hint.
-    pub fn picked_chart_label(&self) -> String {
-        match self.cw_config_name() {
-            Some(name) => name,
-            None if self.cw_configs.is_empty() => "No chart list yet".to_string(),
-            None => "Pick a chart list".to_string(),
-        }
     }
 
     /// The plain line under the field when there is nothing to click.
@@ -911,14 +912,15 @@ impl App {
                 Source::ChartsWatcher => Feed::ChartsWatcher,
             },
             base: cw::BASE.to_string(),
-            token: self.cfg.cw_token.clone(),
+            user: self.cfg.cw_user.clone(),
+            key: self.cfg.cw_key.clone(),
             config: self.cfg.cw_config.clone(),
         }
     }
 
-    /// Never let a token reach a message.
+    /// Never let the key reach a message.
     fn clean(&self, text: &str) -> String {
-        cw::redact(&cw::redact(text, &self.cfg.cw_token), &self.cw_token)
+        cw::redact(&cw::redact(text, &self.cfg.cw_key), &self.cw_key)
     }
 
     pub fn set_source(&mut self, source: Source) {
@@ -930,108 +932,76 @@ impl App {
         self.last_attempt = None;
         self.cw_fallback = None;
         self.save();
-        if source == Source::ChartsWatcher && self.cw_configs.is_empty() && !self.cfg.cw_token.is_empty() {
-            self.list_configs();
-        }
     }
 
-    /// Write the token and the config id to config.json.
+    /// Write the user id, the key and the chart list to config.json.
     pub fn save_data(&mut self) {
-        self.cfg.cw_token = self.cw_token.trim().to_string();
+        self.cfg.cw_user = self.cw_user.trim().to_string();
+        self.cfg.cw_key = self.cw_key.trim().to_string();
         self.cfg.cw_config = self.cw_config.trim().to_string();
-        self.cw_token = self.cfg.cw_token.clone();
+        self.cw_user = self.cfg.cw_user.clone();
+        self.cw_key = self.cfg.cw_key.clone();
         self.cw_config = self.cfg.cw_config.clone();
-        self.cw_test = Some(if self.cfg.cw_config.is_empty() {
-            "Saved. The token is set. Pick a chart list next.".to_string()
+        self.cw_test = Some(if self.cfg.cw_user.is_empty() || self.cfg.cw_key.is_empty() {
+            "Saved. Add the user id and the API key next.".to_string()
+        } else if self.cfg.cw_config.is_empty() {
+            "Saved. Add the chart list id next.".to_string()
         } else {
-            match self.cw_config_name() {
-                Some(name) => format!("Saved. Chart list: {name}."),
-                None => "Saved. The token and the chart list are set.".to_string(),
-            }
+            "Saved. The user id, key and chart list are set.".to_string()
         });
         self.need_fetch = true;
         self.last_attempt = None;
         self.save();
     }
 
-    /// Ask for the saved configs. Uses the field as typed, so Test works
-    /// before Save.
-    pub fn list_configs(&mut self) {
+    /// Test connection: `GET /data/v1/symbols` is the auth check. It uses the
+    /// fields as typed, so Test works before Save.
+    pub fn test_connection(&mut self) {
+        self.cw_test = None;
         if self.cw_listing {
             return;
         }
-        let token = self.cw_token.trim().to_string();
-        if token.is_empty() {
-            let reason = "Add a ChartsWatcher token first.".to_string();
-            self.cw_configs_err = Some(reason.clone());
+        if self.cw_user.trim().is_empty() || self.cw_key.trim().is_empty() {
+            let reason = "Add the ChartsWatcher user id and API key first.".to_string();
+            self.cw_err = Some(reason.clone());
             self.cw_test = Some(reason);
             return;
         }
         self.cw_listing = true;
-        self.cw_configs_err = None;
+        self.cw_err = None;
         self.cw_test = Some("Talking to ChartsWatcher\u{2026}".to_string());
         self.cw_seq += 1;
         self.cw_pending = self.cw_seq;
-        self.fetcher.configs(
+        self.fetcher.check(
             self.cw_seq,
             FeedCfg {
                 feed: Feed::ChartsWatcher,
                 base: cw::BASE.to_string(),
-                token,
-                config: String::new(),
+                user: self.cw_user.trim().to_string(),
+                key: self.cw_key.trim().to_string(),
+                config: self.cw_config.trim().to_string(),
             },
         );
     }
 
-    /// Test connection: the config list proves the token and its scope.
-    pub fn test_connection(&mut self) {
-        self.cw_test = None;
-        self.list_configs();
-    }
-
-    /// Fold the config list in. It stays in memory; a poll never asks for it.
-    pub fn apply_configs(&mut self, result: Result<Vec<CwConfig>, String>) {
+    /// The answer to the auth check: how many symbols the account can see.
+    pub fn apply_check(&mut self, result: Result<usize, String>) {
         self.cw_listing = false;
         match result {
-            Ok(configs) => {
-                self.cw_configs_err = None;
-                self.cw_test = Some(match configs.len() {
-                    1 => "Connected. 1 config found.".to_string(),
-                    n => format!("Connected. {n} configs found."),
+            Ok(count) => {
+                self.cw_err = None;
+                self.cw_test = Some(match count {
+                    1 => "Connected. 1 symbol available.".to_string(),
+                    n => format!("Connected. {n} symbols available."),
                 });
-                if self.cw_config.trim().is_empty()
-                    && let Some(first) = configs.first()
-                {
-                    self.cw_config = first.id.clone();
-                }
-                self.cw_show_list = configs.len() > 1;
-                self.cw_configs = configs;
             }
             Err(err) => {
                 let err = self.clean(&err);
                 self.cw_test = Some(err.clone());
-                self.cw_configs_err = Some(err);
-                self.cw_configs.clear();
-                self.cw_show_list = false;
+                self.cw_err = Some(err);
             }
         }
     }
-
-    pub fn pick_config(&mut self, index: usize) {
-        if let Some(config) = self.cw_configs.get(index) {
-            self.cw_config = config.id.clone();
-            self.cw_show_list = false;
-        }
-    }
-
-    /// The saved name of the picked config, when the list knows it.
-    pub fn cw_config_name(&self) -> Option<String> {
-        self.cw_configs
-            .iter()
-            .find(|config| config.id == self.cw_config)
-            .map(|config| config.name.clone())
-    }
-
     /// Tooltip height: the fixed rows, plus one line when after-hours data exists.
     pub fn tooltip_height(&self) -> f32 {
         let spare = self.force_hover.or(self.hover).unwrap_or(0);
@@ -1057,20 +1027,7 @@ impl App {
 
     /// Height of the Data block, so the window and the renderer agree.
     pub fn data_height(&self) -> f32 {
-        crate::ui::data_height(
-            self.cfg.source == Source::ChartsWatcher,
-            self.cw_config_rows(),
-            self.cw_fallback.is_some(),
-        )
-    }
-
-    /// How many saved configs the dropdown shows at once.
-    pub fn cw_config_rows(&self) -> usize {
-        if self.cw_show_list {
-            self.cw_configs.len().min(5)
-        } else {
-            0
-        }
+        crate::ui::data_height(self.cfg.source == Source::ChartsWatcher, self.cw_fallback.is_some())
     }
 
     fn tick(&mut self, ctx: &Context) {
@@ -1154,6 +1111,11 @@ impl App {
         DETAIL_H
     }
 
+    /// Height of the bar: one row, or two when the Full strip wrapped.
+    pub fn bar_height(&self) -> f32 {
+        self.bar_rows.max(1) as f32 * crate::strip::ROW_H
+    }
+
     fn resize_window(&mut self, ctx: &Context) {
         if self.headless {
             return;
@@ -1171,14 +1133,15 @@ impl App {
         } else {
             bar_w
         };
+        let bar_h = self.bar_height();
         let want_h = if self.panel_open {
-            BAR_H + PANEL_GAP + self.panel_height()
+            bar_h + PANEL_GAP + self.panel_height()
         } else if self.detail.is_some() {
-            BAR_H + PANEL_GAP + self.detail_height()
+            bar_h + PANEL_GAP + self.detail_height()
         } else if self.hover.is_some() {
-            BAR_H + self.tooltip_height() + 8.0
+            bar_h + self.tooltip_height() + 8.0
         } else {
-            BAR_H
+            bar_h
         };
         let want = Vec2::new(want_w, want_h);
         if (want - self.requested_size).length() > 0.5 {
