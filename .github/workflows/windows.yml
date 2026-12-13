@@ -20,6 +20,25 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      - name: Show the version information
+        run: powershell -Command "(Get-Item target/release/tickerbar.exe).VersionInfo | Format-List CompanyName,ProductName,FileDescription,FileVersion,OriginalFilename"
+
+      - name: Show the version information of the command line tool
+        run: powershell -Command "(Get-Item target/release/tb-cli.exe).VersionInfo | Format-List CompanyName,ProductName,FileDescription,FileVersion,OriginalFilename"
+
+      - name: Fail if a version field is empty
+        shell: powershell
+        run: |
+          foreach ($name in @("tickerbar", "tb-cli")) {
+            $info = (Get-Item "target/release/$name.exe").VersionInfo
+            foreach ($field in @("CompanyName", "ProductName", "FileDescription", "FileVersion", "OriginalFilename")) {
+              if ([string]::IsNullOrWhiteSpace($info.$field)) {
+                throw "$name.exe has no $field"
+              }
+            }
+          }
+          Write-Host "All version fields are set."
+
       - name: Test
         run: cargo test --release --locked
 

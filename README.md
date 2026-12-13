@@ -28,6 +28,19 @@ never shows a console window. The text commands live in the console tool.
 The fonts are bundled in `assets/` and `Cargo.lock` is committed, so a clean
 clone builds as it is.
 
+## The exe file
+
+`build.rs` gives both programs a Windows version block, the icon and a
+manifest, all built with `winresource` on Windows only. Right-click an exe,
+then Properties, to see CompanyName `opencodepers`, ProductName `Tickerbar`,
+the description, the version from `Cargo.toml` and the original file name.
+The manifest asks for `asInvoker` (never admin) and `PerMonitorV2` DPI
+awareness, and lists the supported Windows versions. The icon comes from
+`assets/tickerbar.ico`, which holds 16, 24, 32, 48, 64, 128 and 256 pixel
+images; `python3 scripts/make-ico.py` rebuilds it from `assets/tickerbar.png`.
+The Windows job prints the block with `VersionInfo` and fails if a field is
+empty.
+
 ## Checks
 
 ```
