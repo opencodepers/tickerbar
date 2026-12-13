@@ -8,7 +8,7 @@ use tickerbar::app::{App, BAR_H, DETAIL_H, PANEL_GAP};
 use tickerbar::config::{Config, Theme};
 use tickerbar::model::{Quote, fmt_local, fmt_local_time, fmt_price, fmt_volume};
 use tickerbar::stream::{Stream, StreamEvent};
-use tickerbar::{shot, yahoo};
+use tickerbar::{cw, shot, worker, yahoo};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,6 +43,14 @@ fn main() {
                 std::process::exit(2);
             };
             std::process::exit(search(text));
+        }
+        "--cw-configs" => std::process::exit(cw_configs()),
+        "--cw-data" => {
+            let (Some(config), Some(symbol)) = (args.get(1), args.get(2)) else {
+                eprintln!("usage: tb-cli --cw-data CONFIG_ID SYMBOL");
+                std::process::exit(2);
+            };
+            std::process::exit(cw_data(config, symbol));
         }
         "--render-shot" => {
             let mut path: Option<String> = None;
@@ -79,8 +87,71 @@ fn usage() {
     println!("  tb-cli --check SYMBOL           fetch one symbol and print what parsed");
     println!("  tb-cli --stream SYMBOLS [SECS]  listen for live ticks and print each one");
     println!("  tb-cli --search TEXT            run the panel's search and print the rows");
+    println!("  tb-cli --cw-configs             list the ChartsWatcher configs from the saved token");
+    println!("  tb-cli --cw-data ID SYMBOL      print the raw ChartsWatcher data answer once");
     println!("  tb-cli --render-shot FILE.png   draw the bar to a PNG (add --panel, --light, --tooltip, --detail)");
     println!("The bar itself is tickerbar.exe, or `cargo run --bin tickerbar`.");
+}
+
+/// The saved ChartsWatcher token, or a plain line. Nothing echoes the token.
+fn cw_token() -> Option<String> {
+    let token = Config::load().cw_token;
+    if token.trim().is_empty() {
+        println!("No ChartsWatcher token in the config. Paste it in the panel first.");
+        return None;
+    }
+    Some(token)
+}
+
+fn cw_configs() -> i32 {
+    let Some(token) = cw_token() else { return 2 };
+    let agent = cw::agent();
+    let url = cw::configs_url(cw::BASE);
+    println!("GET {url}");
+    println!("Authorization: Bearer {}", cw::REDACTED);
+    match cw::raw(&agent, &url, &token) {
+        Ok((status, body)) => {
+            println!("HTTP {status}\n{body}");
+            if status == 200 { 0 } else { 1 }
+        }
+        Err(err) => {
+            println!("{err}");
+            1
+        }
+    }
+}
+
+fn cw_data(config: &str, symbol: &str) -> i32 {
+    let Some(token) = cw_token() else { return 2 };
+    let agent = cw::agent();
+    let url = cw::data_url(cw::BASE, config, symbol);
+    println!("GET {url}");
+    println!("Authorization: Bearer {}", cw::REDACTED);
+    match cw::raw(&agent, &url, &token) {
+        Ok((status, body)) => {
+            println!("HTTP {status}\n{body}");
+            match cw::parse_data(&body, symbol) {
+                Ok(quote) => {
+                    println!(
+                        "\nparsed: {} {} {} %{}",
+                        quote.symbol,
+                        quote.price_str(),
+                        quote.name,
+                        quote.pct_str()
+                    );
+                    0
+                }
+                Err(err) => {
+                    println!("\nparse failed: {err}");
+                    1
+                }
+            }
+        }
+        Err(err) => {
+            println!("{err}");
+            1
+        }
+    }
 }
 
 /// The panel's search: Yahoo first, then the local near-miss list.
@@ -236,7 +307,15 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
     // Real quotes, fetched now. If the network fails the bar shows that.
     let agent = yahoo::agent();
     let now = chrono::Local::now().timestamp();
-    let results = yahoo::fetch_batch(&agent, &app.symbols(), now);
+    let results: Vec<worker::QuoteResult> = yahoo::fetch_batch(&agent, &app.symbols(), now)
+        .into_iter()
+        .map(|(symbol, result)| worker::QuoteResult {
+            symbol,
+            result,
+            feed: worker::Feed::Yahoo,
+            fallback: None,
+        })
+        .collect();
     app.apply_results(results, 0.0, Instant::now());
 
     if panel {
