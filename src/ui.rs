@@ -21,7 +21,7 @@ const NOTE_H: f32 = 20.0;
 const SETTINGS_H: f32 = 26.0;
 const SETTINGS_GAP: f32 = 12.0;
 const SETTING_ROW_H: f32 = 30.0;
-const FOOTER_H: f32 = 46.0;
+const FOOTER_H: f32 = 64.0;
 /// The Test and Save row.
 const BUTTON_H: f32 = 26.0;
 /// The `--debug-input` line.
@@ -504,6 +504,7 @@ impl App {
             width: f32,
             fields: Vec<String>,
             values: Vec<String>,
+            freshness: &'static str,
         }
         let gap = 7.0;
         let fields: Vec<String> = if self.cfg.fields.is_empty() {
@@ -528,6 +529,7 @@ impl App {
                 None => ("fetch failed".to_string(), String::new(), String::new(), None),
             };
             let values: Vec<String> = fields.iter().map(|f| crate::app::field_text(entry, f)).collect();
+            let freshness = self.freshness(entry);
             let candles: Vec<f32> = entry.quote.as_ref().map(|q| q.candles.clone()).unwrap_or_default();
             let spark_extra = if candles.len() >= 2 { SPARK_W + 8.0 } else { 0.0 };
             let mut width = 0.0f32;
@@ -551,6 +553,7 @@ impl App {
                 width,
                 fields: fields.clone(),
                 values,
+                freshness,
             });
         }
         let widths: Vec<f32> = pieces.iter().map(|piece| piece.width).collect();
@@ -661,7 +664,7 @@ impl App {
                     tx += gap;
                 }
                 let f = crate::app::normalise_field(field);
-                let value = piece.values.get(i).cloned().unwrap_or_else(|| "--".to_string());
+                let mut value = piece.values.get(i).cloned().unwrap_or_else(|| "--".to_string());
                 let fw = crate::app::field_width(field);
                 let font = match f.as_str() {
                     "symbol" => theme::f_symbol(),
@@ -673,7 +676,13 @@ impl App {
                 let colour = match f.as_str() {
                     "symbol" => p.text,
                     "price" => {
-                        if piece.has_quote {
+                        if piece.freshness == "stale" {
+                            value = "--".to_string();
+                            p.danger
+                        } else if piece.freshness == "dim" {
+                            value = format!("{} ~", value);
+                            p.muted
+                        } else if piece.has_quote {
                             piece.colour
                         } else {
                             p.danger
@@ -689,6 +698,9 @@ impl App {
                     txt(&strip_painter, draw_x, cy + 0.5, &value, font, colour);
                 }
                 tx += fw;
+            }
+            if piece.freshness == "stale" {
+                txt(&strip_painter, tx + 2.0, cy + 0.5, "stale", theme::f_change(), p.danger);
             }
             if full && piece.candles.len() >= 2 {
                 let spark = Rect::from_min_size(pos2(block.right() - 22.0 - SPARK_W, cy - 6.0), vec2(SPARK_W, 12.0));
@@ -1400,6 +1412,17 @@ impl App {
             left + 12.0,
             stream_y,
             stream_clipped,
+            theme::f_mono(10.5),
+            p.muted,
+        );
+        let status_y = stream_y + 18.0;
+        let status_text = self.status_line();
+        let status_clipped = truncate(ui, &status_text, theme::f_mono(10.5), right - left - 14.0);
+        txt(
+            &painter,
+            left + 12.0,
+            status_y,
+            status_clipped,
             theme::f_mono(10.5),
             p.muted,
         );

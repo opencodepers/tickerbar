@@ -309,7 +309,7 @@ mod app_tests {
         assert_eq!(entry.last_ok_unix, Some(1_797_020_000));
 
         // Pretend the last success is older than three polls.
-        app.entries[0].last_ok = Some(Instant::now() - Duration::from_secs(30));
+        app.entries[0].last_ok = Some(Instant::now() - Duration::from_secs(90));
         assert!(app.is_stale(&app.entries[0]));
     }
 

@@ -62,6 +62,10 @@ pub fn snap_to_edges(pos: (f32, f32), monitor: (f32, f32), window: (f32, f32), t
     snap_position(pos, monitor, window, threshold)
 }
 
+/// Backoff steps (seconds) for a dropped or rate-limited source.
+pub const BACKOFF: [u64; 5] = [1, 2, 4, 8, 15];
+pub const BACKOFF_STEPS: [u64; 5] = [1, 2, 4, 8, 15];
+
 /// The facts a symbol block can show, in the order the chooser lists them.
 pub const FIELDS: &[&str] = &[
     "symbol",
@@ -331,6 +335,7 @@ pub struct App {
     pub pin_on_top: bool,
     pub hidden_since: Option<f64>,
     pub sockets_stopped: bool,
+    pub cw_rate_state: Option<(String, f64)>,
     tray: Option<Tray>,
     fetch_seq: u64,
     fetch_pending: u64,
@@ -518,6 +523,7 @@ impl App {
             pin_on_top,
             hidden_since: None,
             sockets_stopped: false,
+            cw_rate_state: None,
             tray: None,
             fetch_seq: 0,
             fetch_pending: 0,
@@ -725,12 +731,47 @@ impl App {
         }
     }
 
-    /// Older than three polls, or never fetched.
+    /// Older than 60 s, or never fetched.
     pub fn is_stale(&self, entry: &Entry) -> bool {
+        self.price_age(entry) > 60.0
+    }
+
+    /// Seconds since this entry's price last arrived.
+    pub fn price_age(&self, entry: &Entry) -> f64 {
         match entry.last_ok {
-            Some(at) => at.elapsed().as_secs_f64() > 3.0 * self.effective_poll(),
-            None => true,
+            Some(at) => at.elapsed().as_secs_f64(),
+            None => f64::INFINITY,
         }
+    }
+
+    /// Fresh under 10 s, dimmed under 60 s, stale after that.
+    pub fn freshness(&self, entry: &Entry) -> &'static str {
+        let age = self.price_age(entry);
+        if age < 10.0 {
+            "fresh"
+        } else if age < 60.0 {
+            "dim"
+        } else {
+            "stale"
+        }
+    }
+
+    /// Short status line for the panel: source, age of newest tick, stale count.
+    pub fn status_line(&self) -> String {
+        let source = match self.cfg.source {
+            Source::Yahoo => "Yahoo",
+            Source::ChartsWatcher => "ChartsWatcher",
+        };
+        let newest = self
+            .entries
+            .iter()
+            .filter_map(|e| e.last_ok)
+            .map(|t| t.elapsed().as_secs())
+            .min()
+            .map(|s| format!("{s}s ago"))
+            .unwrap_or_else(|| "no tick".to_string());
+        let stale = self.entries.iter().filter(|e| self.is_stale(e)).count();
+        format!("{source} \u{00b7} newest {newest} \u{00b7} {stale} stale")
     }
 
     pub fn toggle_panel(&mut self, now: f64) {
@@ -1595,6 +1636,18 @@ impl App {
             }
             Err(err) => {
                 let err = self.clean(&err);
+                let state = if err.contains("429") {
+                    Some(("slow down".to_string(), self.now))
+                } else if err.contains("401") {
+                    Some(("bad key".to_string(), self.now))
+                } else if err.contains("403") {
+                    Some(("no access".to_string(), self.now))
+                } else {
+                    None
+                };
+                if state.is_some() {
+                    self.cw_rate_state = state;
+                }
                 self.cw_test = Some(err.clone());
                 self.cw_err = Some(err);
             }
