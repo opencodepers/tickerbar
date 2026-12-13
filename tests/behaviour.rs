@@ -779,6 +779,7 @@ mod search_tests {
     fn an_empty_answer_says_what_to_type_instead() {
         let mut app = App::with_config(Config::default());
         app.add_text = "aapxxx".to_string();
+        app.search_query = "aapxxx".to_string();
         app.apply_search("aapxxx".to_string(), Ok(Vec::new()));
         assert!(app.search_hits.is_empty());
         let note = app.search_note().expect("a note");
@@ -787,14 +788,14 @@ mod search_tests {
     }
 
     #[test]
-    fn a_failed_search_keeps_the_rows_and_gives_the_reason() {
+    fn a_failed_search_keeps_the_rows_and_records_the_reason() {
         let mut app = App::with_config(Config::default());
         app.add_text = "aapl".to_string();
+        app.search_query = "aapl".to_string();
         app.search_hits = vec![hit("AAPL")];
         app.apply_search("aapl".to_string(), Err("HTTP 429: too many requests".to_string()));
         assert_eq!(app.search_hits.len(), 1, "the last rows must stay");
-        let note = app.search_note().expect("a note");
-        assert!(note.starts_with("Search failed:"), "{note}");
-        assert!(note.contains("HTTP 429"), "{note}");
+        let reason = app.search_err.clone().expect("the reason");
+        assert!(reason.contains("HTTP 429"), "{reason}");
     }
 }

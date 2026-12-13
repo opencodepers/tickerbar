@@ -1,6 +1,6 @@
 //! Drawing for the bar, the panel and the tooltip, using Meridian tokens.
 
-use crate::app::{App, BAR_H, DETAIL_W, Entry, PANEL_GAP, PANEL_W, PANEL_X};
+use crate::app::{App, BAR_H, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
 use crate::config::{POLL_CHOICES, Source};
 use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
@@ -29,17 +29,34 @@ const BUTTON_H: f32 = 26.0;
 const DEBUG_H: f32 = 18.0;
 /// Width of the tiny sparkline inside a bar block.
 const SPARK_W: f32 = 40.0;
+/// One grey line under a control.
+const GREY_H: f32 = 16.0;
+/// The Source segmented control, ending on the panel's right edge.
+const SOURCE_W: f32 = 190.0;
+/// The left column of labels in the Data rows.
+const LABEL_W: f32 = 58.0;
+/// Show and Paste, inside the token row.
+const TOKEN_ACTIONS_W: f32 = 100.0;
+/// The chart-list dropdown.
+const PICK_W: f32 = 140.0;
+/// The `Load my charts` button.
+const LOAD_W: f32 = 106.0;
 
 /// One source of truth for the panel's height, used by the window and the renderer.
 /// Height of the Data block: label, Source, Token, Config, the dropdown,
 /// the buttons, and the fallback line when there is one.
-pub(crate) fn data_height(rows: usize, fallback: bool) -> f32 {
-    SETTINGS_GAP
-        + SETTINGS_H
-        + 3.0 * SETTING_ROW_H
-        + rows as f32 * CONFIG_H
-        + BUTTON_H
-        + if fallback { 16.0 } else { 0.0 }
+pub(crate) fn data_height(chartswatcher: bool, rows: usize, fallback: bool) -> f32 {
+    let mut height = SETTINGS_GAP + SETTING_ROW_H + GREY_H;
+    if chartswatcher {
+        height += SETTING_ROW_H + GREY_H; // token row, its grey line
+        height += SETTING_ROW_H + GREY_H; // charts row, its grey line
+        height += rows as f32 * CONFIG_H;
+        height += BUTTON_H;
+        if fallback {
+            height += GREY_H;
+        }
+    }
+    height
 }
 
 pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32, debug: bool) -> f32 {
@@ -673,7 +690,7 @@ impl App {
         let bar = Rect::from_min_size(full.min, vec2(full.width(), BAR_H));
         let panel = Rect::from_min_size(
             pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
-            vec2(PANEL_W, height),
+            vec2(self.panel_w, height),
         );
         let frame = ui.painter().with_clip_rect(full);
         shadow(&frame, panel, p, self.cfg.theme);
@@ -820,7 +837,14 @@ impl App {
             self.focus_add = false;
         }
         if response.changed() {
-            self.schedule_search(self.now);
+            self.update_search(self.now);
+        }
+        // Ctrl+V in the search field, from the paste taken at the top of the frame.
+        if response.has_focus() {
+            self.paste_target = crate::app::PasteTarget::Search;
+            if let Some(text) = self.take_paste() {
+                self.paste_search(&text);
+            }
         }
         if response.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             if self.search_hits.is_empty() {
@@ -873,6 +897,12 @@ impl App {
                 let name = truncate(ui, &hit.name, theme::f_text(11.0), (right - left) - 150.0);
                 txt(&painter, left + 70.0, y + 14.0, name, theme::f_text(11.0), p.muted);
                 let right_text = hit.why.clone().unwrap_or_else(|| hit.exchange.clone());
+                let right_text = right_text.trim().to_string();
+                let right_text = if right_text.is_empty() {
+                    crate::find::mark(&hit.kind).to_string()
+                } else {
+                    right_text
+                };
                 let colour = if hit.why.is_some() { p.muted } else { p.faint };
                 txt_r(&painter, right, y + 14.0, right_text, theme::f_mono(10.0), colour);
                 let clicked = resp.clicked();
@@ -1016,19 +1046,18 @@ impl App {
             self.need_fetch = true;
         }
         y += SETTING_ROW_H;
-        // Data: Yahoo, or ChartsWatcher with a token and a stock-info config.
+        // Data: Yahoo needs nothing. ChartsWatcher needs a token and a chart
+        // list, so those two rows appear only when it is picked.
         y += SETTINGS_GAP;
-        txt(&painter, left, y + 7.0, "Data", theme::f_label(), p.faint);
-        y += SETTINGS_H;
         txt(
             &painter,
             left,
             y + SETTING_ROW_H / 2.0,
-            "Source",
-            theme::f_text(11.5),
-            p.muted,
+            "Data",
+            theme::f_label(),
+            p.faint,
         );
-        let source_rect = Rect::from_min_size(pos2(right - 190.0, y + 5.0), vec2(190.0, 20.0));
+        let source_rect = Rect::from_min_size(pos2(right - SOURCE_W, y + 5.0), vec2(SOURCE_W, 20.0));
         let source_labels = ["Yahoo", "ChartsWatcher"];
         let source_pick = segmented(
             ui,
@@ -1050,147 +1079,169 @@ impl App {
             );
         }
         y += SETTING_ROW_H;
-        // Token: masked with dots until the show button is used.
-        txt(&painter, left, y + 14.0, "Token", theme::f_text(11.5), p.muted);
-        let token_rect = Rect::from_min_size(pos2(left + 62.0, y + 3.0), vec2(right - 50.0 - (left + 62.0), 24.0));
-        painter.rect_filled(token_rect, corner(R_MD), p.surface_2);
-        painter.rect_stroke(token_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
-        self.register_passive("token-field", token_rect);
-        ui.put(
-            token_rect.shrink2(vec2(8.0, 0.0)),
-            egui::TextEdit::singleline(&mut self.cw_token)
-                .frame(egui::Frame::NONE)
-                .font(theme::f_mono(11.0))
-                .text_color(p.text)
-                .password(!self.cw_show_token)
-                .hint_text(egui::RichText::new("paste the API token").color(p.faint))
-                .desired_width(token_rect.width() - 16.0),
-        );
-        let show_rect = Rect::from_min_size(pos2(right - 42.0, y + 4.0), vec2(42.0, 22.0));
-        let show = ui.interact(show_rect, ui.scope_id().with("cw-show"), Sense::click());
-        if show.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        txt_r(
-            &painter,
-            right,
-            y + 15.0,
-            if self.cw_show_token { "hide" } else { "show" },
-            theme::f_mono(10.0),
-            if show.hovered() { p.text } else { p.faint },
-        );
-        self.track("show-token", show_rect, show.clicked(), ctx);
-        if show.clicked() {
-            self.cw_show_token = !self.cw_show_token;
-        }
-        y += SETTING_ROW_H;
-        // Config: the stock-info id, plus a button that fills it from the list.
-        txt(&painter, left, y + 14.0, "Config", theme::f_text(11.5), p.muted);
-        let config_rect = Rect::from_min_size(pos2(left + 62.0, y + 3.0), vec2(right - 58.0 - (left + 62.0), 24.0));
-        painter.rect_filled(config_rect, corner(R_MD), p.surface_2);
-        painter.rect_stroke(
-            config_rect,
-            corner(R_MD),
-            stroke(1.0, p.line_strong),
-            StrokeKind::Inside,
-        );
-        self.register_passive("config-field", config_rect);
-        ui.put(
-            config_rect.shrink2(vec2(8.0, 0.0)),
-            egui::TextEdit::singleline(&mut self.cw_config)
-                .frame(egui::Frame::NONE)
-                .font(theme::f_mono(11.0))
-                .text_color(p.text)
-                .hint_text(egui::RichText::new("stock-info id").color(p.faint))
-                .desired_width(config_rect.width() - 16.0),
-        );
-        let list_rect = Rect::from_min_size(pos2(right - 52.0, y + 4.0), vec2(52.0, 22.0));
-        let list_clicked = small_button(
-            ui,
-            &painter,
-            list_rect,
-            if self.cw_listing { "List\u{2026}" } else { "List" },
-            p,
-        );
-        self.track("list-configs", list_rect, list_clicked, ctx);
-        if list_clicked {
-            self.list_configs();
-        }
-        y += SETTING_ROW_H;
-        // The saved configs, when there is more than one.
-        if self.cw_show_list && !self.cw_configs.is_empty() {
-            let rows: Vec<(usize, String, String)> = self
-                .cw_configs
-                .iter()
-                .take(5)
-                .enumerate()
-                .map(|(index, config)| (index, config.name.clone(), config.id.clone()))
-                .collect();
-            for (index, name, id) in rows {
-                let row = Rect::from_min_size(pos2(left + 62.0, y), vec2(right - (left + 62.0), CONFIG_H));
-                let resp = ui.interact(row, ui.scope_id().with(("cw-config", index)), Sense::click());
-                if resp.hovered() {
-                    painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), R_SM, p.surface_3);
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let picked = id == self.cw_config;
-                let name = truncate(ui, &name, theme::f_text(11.0), row.width() - 80.0);
-                txt(
-                    &painter,
-                    row.left() + 4.0,
-                    y + CONFIG_H / 2.0,
-                    name,
-                    theme::f_text(11.0),
-                    if picked { p.text } else { p.muted },
-                );
-                txt_r(&painter, right, y + CONFIG_H / 2.0, &id, theme::f_mono(9.5), p.faint);
-                let clicked = resp.clicked();
-                self.track(format!("config:{id}"), row, clicked, ctx);
-                if clicked {
-                    self.pick_config(index);
-                }
-                y += CONFIG_H;
-            }
-        }
-        // Test and Save, with one line that says what happened.
-        let test_rect = Rect::from_min_size(pos2(right - 124.0, y + 2.0), vec2(58.0, 22.0));
-        let save_rect = Rect::from_min_size(pos2(right - 60.0, y + 2.0), vec2(60.0, 22.0));
-        if let Some(line) = self.cw_test.clone() {
-            let colour = if self.cw_configs_err.is_some() {
-                p.danger
-            } else {
-                p.faint
-            };
-            let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
-            txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
-        }
-        let tested = small_button(ui, &painter, test_rect, "Test", p);
-        self.track("test", test_rect, tested, ctx);
-        if tested {
-            self.test_connection();
-        }
-        let saved = small_button(ui, &painter, save_rect, "Save", p);
-        self.track("save", save_rect, saved, ctx);
-        if saved {
-            self.save_data();
-        }
-        y += BUTTON_H;
-        if let Some(reason) = self.cw_fallback.clone() {
-            let line = truncate(
-                ui,
-                &format!("Yahoo fallback: {reason}"),
-                theme::f_mono(9.5),
-                right - left,
+        let hint = "ChartsWatcher needs a token and a chart list. Yahoo needs nothing.";
+        let hint = truncate(ui, hint, theme::f_text(11.0), right - left);
+        txt(&painter, left, y + GREY_H / 2.0, hint, theme::f_text(11.0), p.faint);
+        y += GREY_H;
+        if self.cfg.source == Source::ChartsWatcher {
+            // Token: masked, with Show and Paste inside the same row.
+            txt(&painter, left, y + 14.0, "Token", theme::f_text(11.5), p.muted);
+            let token_rect = Rect::from_min_size(pos2(left + LABEL_W, y + 3.0), vec2(right - (left + LABEL_W), 24.0));
+            painter.rect_filled(token_rect, corner(R_MD), p.surface_2);
+            self.register_passive("token-field", token_rect);
+            let edit_rect = Rect::from_min_size(
+                pos2(token_rect.left() + 8.0, token_rect.top()),
+                vec2(token_rect.width() - 16.0 - TOKEN_ACTIONS_W, 24.0),
             );
-            txt(&painter, left, y + 8.0, line, theme::f_mono(9.5), p.danger);
-            y += 16.0;
-        }
-        // `--debug-input`: the last click and the control that took it.
-        if self.debug_input {
-            let line = self.debug_line.clone().unwrap_or_else(|| "no click yet".to_string());
-            let line = truncate(ui, &line, theme::f_mono(9.5), right - left);
-            txt(&painter, left, y + 9.0, line, theme::f_mono(9.5), p.warning);
-            y += DEBUG_H;
+            let response = ui.put(
+                edit_rect,
+                egui::TextEdit::singleline(&mut self.cw_token)
+                    .frame(egui::Frame::NONE)
+                    .font(theme::f_mono(11.0))
+                    .text_color(p.text)
+                    .password(!self.cw_show_token)
+                    .hint_text(egui::RichText::new("ChartsWatcher token").color(p.faint))
+                    .desired_width(edit_rect.width()),
+            );
+            // Ctrl+V in this field: egui's own paste can miss the window, so
+            // take the event here and keep it from the text field twice.
+            if response.has_focus() {
+                self.paste_target = crate::app::PasteTarget::Token;
+                if let Some(text) = self.take_paste() {
+                    self.put_token(&text);
+                }
+            }
+            let show_rect = Rect::from_min_size(pos2(right - 92.0, y + 4.0), vec2(38.0, 22.0));
+            let show = ui.interact(show_rect, ui.scope_id().with("cw-show"), Sense::click());
+            if show.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.text(
+                show_rect.center(),
+                Align2::CENTER_CENTER,
+                if self.cw_show_token { "Hide" } else { "Show" },
+                theme::f_mono(10.0),
+                if show.hovered() { p.text } else { p.faint },
+            );
+            self.track("show-token", show_rect, show.clicked(), ctx);
+            if show.clicked() {
+                self.cw_show_token = !self.cw_show_token;
+            }
+            let paste_rect = Rect::from_min_size(pos2(right - 48.0, y + 4.0), vec2(48.0, 22.0));
+            let paste = ui.interact(paste_rect, ui.scope_id().with("cw-paste"), Sense::click());
+            if paste.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.text(
+                paste_rect.center(),
+                Align2::CENTER_CENTER,
+                "Paste",
+                theme::f_mono(10.0),
+                if paste.hovered() { p.text } else { p.faint },
+            );
+            self.track("paste-token", paste_rect, paste.clicked(), ctx);
+            if paste.clicked() {
+                self.paste_token();
+            }
+            y += SETTING_ROW_H;
+            let line = "From your ChartsWatcher account page. Stays on this PC.";
+            let line = truncate(ui, line, theme::f_text(11.0), right - left);
+            txt(&painter, left, y + GREY_H / 2.0, line, theme::f_text(11.0), p.faint);
+            y += GREY_H;
+            // Charts: the button loads the saved chart lists by name.
+            txt(&painter, left, y + 14.0, "Charts", theme::f_text(11.5), p.muted);
+            let pick_rect = Rect::from_min_size(pos2(right - PICK_W, y + 3.0), vec2(PICK_W, 24.0));
+            let pick_clicked = small_button(ui, &painter, pick_rect, &self.picked_chart_label(), p);
+            self.track("chart-pick", pick_rect, pick_clicked, ctx);
+            if pick_clicked {
+                self.cw_show_list = !self.cw_show_list;
+            }
+            let load_rect = Rect::from_min_size(pos2(right - PICK_W - 8.0 - LOAD_W, y + 3.0), vec2(LOAD_W, 24.0));
+            let load = small_button(
+                ui,
+                &painter,
+                load_rect,
+                if self.cw_listing {
+                    "Loading\u{2026}"
+                } else {
+                    "Load my charts"
+                },
+                p,
+            );
+            self.track("load-charts", load_rect, load, ctx);
+            if load {
+                self.list_configs();
+            }
+            y += SETTING_ROW_H;
+            let line = "A chart list is the saved list of charts on your account.";
+            let line = truncate(ui, line, theme::f_text(11.0), right - left);
+            txt(&painter, left, y + GREY_H / 2.0, line, theme::f_text(11.0), p.faint);
+            y += GREY_H;
+            if self.cw_show_list && !self.cw_configs.is_empty() {
+                let rows: Vec<(usize, String, String)> = self
+                    .cw_configs
+                    .iter()
+                    .take(5)
+                    .enumerate()
+                    .map(|(index, config)| (index, config.name.clone(), config.id.clone()))
+                    .collect();
+                for (index, name, id) in rows {
+                    let row = Rect::from_min_size(pos2(left + LABEL_W, y), vec2(right - (left + LABEL_W), CONFIG_H));
+                    let resp = ui.interact(row, ui.scope_id().with(("cw-config", index)), Sense::click());
+                    if resp.hovered() {
+                        painter.rect_filled(row.shrink2(vec2(0.0, 1.0)), R_SM, p.surface_3);
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let picked = id == self.cw_config;
+                    let name = truncate(ui, &name, theme::f_text(11.0), row.width() - 8.0);
+                    txt(
+                        &painter,
+                        row.left() + 4.0,
+                        y + CONFIG_H / 2.0,
+                        name,
+                        theme::f_text(11.0),
+                        if picked { p.text } else { p.muted },
+                    );
+                    let clicked = resp.clicked();
+                    self.track(format!("chart:{id}"), row, clicked, ctx);
+                    if clicked {
+                        self.pick_config(index);
+                    }
+                    y += CONFIG_H;
+                }
+            }
+            let test_rect = Rect::from_min_size(pos2(right - 124.0, y + 2.0), vec2(58.0, 22.0));
+            let save_rect = Rect::from_min_size(pos2(right - 60.0, y + 2.0), vec2(60.0, 22.0));
+            if let Some(line) = self.cw_test.clone() {
+                let colour = if self.cw_configs_err.is_some() {
+                    p.danger
+                } else {
+                    p.faint
+                };
+                let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
+                txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
+            }
+            let tested = small_button(ui, &painter, test_rect, "Test", p);
+            self.track("test", test_rect, tested, ctx);
+            if tested {
+                self.test_connection();
+            }
+            let saved = small_button(ui, &painter, save_rect, "Save", p);
+            self.track("save", save_rect, saved, ctx);
+            if saved {
+                self.save_data();
+            }
+            y += BUTTON_H;
+            if let Some(reason) = self.cw_fallback.clone() {
+                let line = truncate(
+                    ui,
+                    &format!("Yahoo fallback: {reason}"),
+                    theme::f_mono(9.5),
+                    right - left,
+                );
+                txt(&painter, left, y + GREY_H / 2.0, line, theme::f_mono(9.5), p.danger);
+                y += GREY_H;
+            }
         }
         if let Some(pick) = source_pick {
             self.set_source(if pick == 0 {
@@ -1235,6 +1286,15 @@ impl App {
             theme::f_mono(10.5),
             p.muted,
         );
+        // A paste that no field claimed still has a home: the token field when
+        // it is the field in use, otherwise the search field.
+        if let Some(text) = self.paste_pending.take() {
+            if self.paste_target == crate::app::PasteTarget::Token && self.cfg.source == Source::ChartsWatcher {
+                self.put_token(&text);
+            } else {
+                self.paste_search(&text);
+            }
+        }
     }
 }
 

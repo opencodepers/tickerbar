@@ -46,6 +46,37 @@ pub struct Entry {
     pub feed: Option<Feed>,
 }
 
+/// Where a paste goes when no field claims it in the frame it arrives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PasteTarget {
+    Search,
+    Token,
+}
+
+/// The clipboard, behind a trait so a test can hand in a stub.
+pub trait Clipboard {
+    fn read(&self) -> Option<String>;
+}
+
+/// The system clipboard. It is read only when the user asks for a paste.
+pub struct SystemClipboard;
+
+impl Clipboard for SystemClipboard {
+    fn read(&self) -> Option<String> {
+        system_clipboard_read()
+    }
+}
+
+#[cfg(windows)]
+fn system_clipboard_read() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
+#[cfg(not(windows))]
+fn system_clipboard_read() -> Option<String> {
+    None
+}
+
 pub struct App {
     pub cfg: Config,
     pub entries: Vec<Entry>,
@@ -60,14 +91,26 @@ pub struct App {
     pub focus_add: bool,
     pub search_hits: Vec<Hit>,
     pub search_err: Option<String>,
-    pub search_for: String,
+    /// The text the current rows belong to.
+    pub search_query: String,
+    /// Rows from the bundled list, kept so a Yahoo answer can be merged in.
+    pub local_hits: Vec<Hit>,
     pub search_seq: u64,
-    pub search_applied: u64,
     pub search_due: Option<f64>,
     /// Row that Enter takes.
     pub search_picked: usize,
-    /// True from the moment a search goes out until its answer arrives.
-    pub search_looking: bool,
+    /// The text Yahoo is answering, and when it was asked. Cleared by the
+    /// answer, by a new text or by the 8 s abandon rule.
+    pub yahoo_for: Option<String>,
+    pub yahoo_sent_at: f64,
+    /// Tests turn this off: the built-in list needs no network.
+    pub net_search: bool,
+    /// Where a paste goes. A stub replaces it in tests.
+    pub clipboard: Box<dyn Clipboard>,
+    /// The text of a paste event taken this frame, before a field claims it.
+    pub paste_pending: Option<String>,
+    /// The field that had focus last: the fallback for an unclaimed paste.
+    pub paste_target: PasteTarget,
     /// ChartsWatcher fields as the panel edits them, before Save.
     pub cw_token: String,
     pub cw_config: String,
@@ -92,8 +135,8 @@ pub struct App {
     pub debug_line: Option<String>,
     /// Recent search and click events, oldest first.
     pub debug_log: Vec<String>,
-    /// When the search in flight went out, for the 8 s deadline.
-    pub search_sent_at: Option<f64>,
+    /// Width of the panel, so a narrow screen can be checked.
+    pub panel_w: f32,
     pub pulse: HashMap<String, Pulse>,
     pub spin_start: Option<f64>,
     pub last_attempt: Option<f64>,
@@ -242,12 +285,17 @@ impl App {
             focus_add: false,
             search_hits: Vec::new(),
             search_err: None,
-            search_for: String::new(),
+            search_query: String::new(),
+            local_hits: Vec::new(),
             search_seq: 0,
-            search_applied: 0,
             search_due: None,
             search_picked: 0,
-            search_looking: false,
+            yahoo_for: None,
+            yahoo_sent_at: 0.0,
+            net_search: true,
+            clipboard: Box::new(SystemClipboard),
+            paste_pending: None,
+            paste_target: PasteTarget::Search,
             cw_token,
             cw_config,
             cw_show_token: false,
@@ -259,12 +307,12 @@ impl App {
             cw_fallback: None,
             cw_seq: 0,
             cw_pending: 0,
+            panel_w: PANEL_W,
             controls: Vec::new(),
             last_click: None,
             debug_input: false,
             debug_line: None,
             debug_log: Vec::new(),
-            search_sent_at: None,
             pulse: HashMap::new(),
             spin_start: None,
             last_attempt: None,
@@ -483,20 +531,9 @@ impl App {
             }
         }
         while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
-            // Logged before the filter, so a dropped message is visible.
-            self.log(format!(
-                "search recv #{} (applied up to #{})",
-                msg.seq, self.search_applied
-            ));
-            if msg.seq >= self.search_applied {
-                self.search_applied = msg.seq;
-                self.apply_search(msg.query, msg.result);
-                let _ = now_unix;
-            } else {
-                self.log(format!("search #{} dropped: too old", msg.seq));
-            }
+            let _ = now_unix;
+            self.apply_search(msg.query, msg.result);
         }
-        self.check_search_deadline(now);
     }
 
     /// Merge a fetch result. A failure keeps the last good price, marks it stale,
@@ -572,88 +609,81 @@ impl App {
         }
     }
 
-    pub fn schedule_search(&mut self, now: f64) {
+    /// The wait before Yahoo is asked. The built-in list answers at once.
+    pub const SEARCH_DEBOUNCE: f64 = 0.15;
+    /// The longest the note may say "Searching".
+    pub const SEARCH_WAIT: f64 = 2.0;
+    /// After this, an unanswered Yahoo request is forgotten.
+    pub const SEARCH_ABANDON: f64 = 8.0;
+
+    /// Run the search for the current text. The built-in list is matched in
+    /// this frame, so `tlsa` finds TSLA with no network at all. Yahoo is asked
+    /// after a 150 ms debounce, as an extra source.
+    pub fn update_search(&mut self, now: f64) {
         let text = self.add_text.trim().to_string();
         if text.is_empty() {
             self.search_hits.clear();
+            self.local_hits.clear();
             self.search_err = None;
             self.search_due = None;
             self.search_picked = 0;
-            self.search_looking = false;
+            self.yahoo_for = None;
+            self.search_query.clear();
             return;
         }
-        if text != self.search_for {
-            self.search_due = Some(now + 0.25);
+        if text != self.search_query {
+            self.search_query = text.clone();
+            self.local_hits = crate::find::search(&text, crate::find::LIMIT);
+            self.search_hits = self.local_hits.clone();
+            self.search_picked = 0;
+            self.search_err = None;
+            self.search_due = Some(now + Self::SEARCH_DEBOUNCE);
+            // The old request can no longer speak for this text.
+            self.yahoo_for = None;
+            self.log(format!(
+                "type \u{201c}{text}\u{201d}: {} built-in rows",
+                self.local_hits.len()
+            ));
         }
-    }
-
-    /// How long a search may stay unanswered.
-    pub const SEARCH_DEADLINE: f64 = 8.0;
-
-    pub fn run_due_search(&mut self, now: f64) {
         if let Some(due) = self.search_due
             && now >= due
         {
             self.search_due = None;
-            self.search_seq += 1;
-            let seq = self.search_seq;
-            let text = self.add_text.trim().to_string();
-            self.search_for = text.clone();
-            self.search_looking = true;
-            self.search_sent_at = Some(now);
-            self.search_picked = 0;
-            self.log(format!("search send #{seq} \u{201c}{text}\u{201d}"));
-            self.fetcher.search(seq, text);
+            if self.net_search {
+                self.search_seq += 1;
+                let seq = self.search_seq;
+                self.yahoo_for = Some(text.clone());
+                self.yahoo_sent_at = now;
+                self.log(format!("search send #{seq} \u{201c}{text}\u{201d}"));
+                self.fetcher.search(seq, text);
+            }
+        }
+        if let Some(for_text) = &self.yahoo_for
+            && (now - self.yahoo_sent_at > Self::SEARCH_ABANDON || *for_text != self.search_query)
+        {
+            self.log(format!("search abandoned for \u{201c}{for_text}\u{201d}"));
+            self.yahoo_for = None;
         }
     }
 
-    /// A search that never answers must not leave the panel on "Looking\u{2026}".
-    /// After 8 s the pending state is cleared and a plain line takes its place.
-    pub fn check_search_deadline(&mut self, now: f64) {
-        if !self.search_looking {
-            return;
-        }
-        let Some(sent) = self.search_sent_at else {
-            self.search_sent_at = Some(now);
-            return;
-        };
-        if now - sent < Self::SEARCH_DEADLINE {
-            return;
-        }
-        self.search_looking = false;
-        self.search_sent_at = None;
-        self.search_due = None;
-        let text = self.search_for.clone();
-        let text = if text.is_empty() {
-            self.add_text.trim().to_string()
-        } else {
-            text
-        };
-        self.search_err = Some(format!(
-            "The search for \u{201c}{text}\u{201d} timed out after {} seconds.",
-            Self::SEARCH_DEADLINE as u64
-        ));
-        self.log(format!("search deadline hit for \u{201c}{text}\u{201d}"));
-    }
-
-    /// Take one search answer. Yahoo first, then the local list for the near
-    /// misses it does not know (`aple` → AAPL). A failure keeps the rows that
-    /// are already on screen and records the reason.
+    /// Take one Yahoo answer. It only adds rows for the text it was asked
+    /// about; anything else is logged and dropped.
     pub fn apply_search(&mut self, query: String, result: Result<Vec<Hit>, String>) {
-        self.search_looking = false;
-        self.search_sent_at = None;
-        self.search_for = query.clone();
+        self.log(format!("search recv for \u{201c}{query}\u{201d}"));
+        if query != self.search_query {
+            self.log(format!("search dropped \u{201c}{query}\u{201d}"));
+            return;
+        }
+        self.yahoo_for = None;
         match result {
-            Ok(mut hits) => {
+            Ok(extra) => {
                 self.search_err = None;
-                let seen: Vec<String> = hits.iter().map(|hit| hit.symbol.clone()).collect();
-                let room = 8usize.saturating_sub(hits.len());
-                hits.extend(crate::suggest::fuzzy(&query, &seen, room));
-                self.search_hits = hits;
+                self.search_hits = merge(self.local_hits.clone(), extra);
+                self.search_picked = 0;
+                self.log(format!("search {query}: {} rows", self.search_hits.len()));
             }
             Err(err) => self.search_err = Some(err),
         }
-        self.search_picked = 0;
     }
 
     /// Move the Enter marker, wrapping at both ends.
@@ -675,25 +705,78 @@ impl App {
         true
     }
 
+    /// Take the paste that arrived this frame, or read the clipboard.
+    pub fn take_paste(&mut self) -> Option<String> {
+        if let Some(text) = self.paste_pending.take().filter(|text| !text.is_empty()) {
+            return Some(text);
+        }
+        self.clipboard.read().filter(|text| !text.is_empty())
+    }
+
+    /// The `Paste` action beside the token: read the clipboard into the field.
+    pub fn paste_token(&mut self) {
+        if let Some(text) = self.take_paste() {
+            self.put_token(&text);
+        }
+    }
+
+    /// A token is one line, no spaces around it.
+    pub fn put_token(&mut self, text: &str) {
+        let clean: String = text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_graphic())
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        self.cw_token = clean;
+        self.cw_configs_err = None;
+    }
+
+    /// Pasted into the search field: the text lands after what is typed.
+    pub fn paste_search(&mut self, text: &str) {
+        let clean: String = text.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
+        if clean.trim().is_empty() {
+            return;
+        }
+        self.add_text.push_str(clean.trim());
+        self.update_search(self.now);
+    }
+
+    /// The label on the chart-list dropdown: the chosen name, or a plain hint.
+    pub fn picked_chart_label(&self) -> String {
+        match self.cw_config_name() {
+            Some(name) => name,
+            None if self.cw_configs.is_empty() => "No chart list yet".to_string(),
+            None => "Pick a chart list".to_string(),
+        }
+    }
+
     /// The plain line under the field when there is nothing to click.
     pub fn search_note(&self) -> Option<String> {
         let typed = self.add_text.trim();
         if typed.is_empty() {
             return Some("Type a symbol or a name".to_string());
         }
+        if !self.search_hits.is_empty() {
+            return None;
+        }
         if let Some(err) = &self.search_err {
             return Some(format!("Search failed: {err}"));
         }
-        if self.search_looking || typed != self.search_for {
-            return Some("Looking\u{2026}".to_string());
+        // "Searching" is allowed for the 2 s wait only, and only with no rows.
+        let waiting = self.yahoo_for.as_deref() == Some(typed) && self.now - self.yahoo_sent_at <= Self::SEARCH_WAIT;
+        if waiting {
+            return Some("Searching".to_string());
         }
-        if self.search_hits.is_empty() {
-            return Some(match crate::suggest::nearest(typed) {
-                Some(symbol) => format!("No match for \u{201c}{typed}\u{201d}, did you mean {symbol}?"),
-                None => format!("No match for \u{201c}{typed}\u{201d}"),
-            });
-        }
-        None
+        Some(match crate::suggest::nearest(typed) {
+            Some(symbol) => format!("No match for \u{201c}{typed}\u{201d}, did you mean {symbol}?"),
+            None => format!("No match for \u{201c}{typed}\u{201d}"),
+        })
     }
 
     pub fn add_hit(&mut self, hit: &Hit) {
@@ -722,8 +805,10 @@ impl App {
             .push(crate::config::StockCfg::new(symbol, String::new()));
         self.add_text.clear();
         self.search_hits.clear();
+        self.local_hits.clear();
         self.search_err = None;
-        self.search_for.clear();
+        self.search_query.clear();
+        self.yahoo_for = None;
         self.focus_add = true;
         self.need_fetch = true;
         self.resubscribe();
@@ -857,9 +942,12 @@ impl App {
         self.cw_token = self.cfg.cw_token.clone();
         self.cw_config = self.cfg.cw_config.clone();
         self.cw_test = Some(if self.cfg.cw_config.is_empty() {
-            "Saved. The token is set. Pick a config id next.".to_string()
+            "Saved. The token is set. Pick a chart list next.".to_string()
         } else {
-            format!("Saved. Config {}.", self.cfg.cw_config)
+            match self.cw_config_name() {
+                Some(name) => format!("Saved. Chart list: {name}."),
+                None => "Saved. The token and the chart list are set.".to_string(),
+            }
         });
         self.need_fetch = true;
         self.last_attempt = None;
@@ -969,7 +1057,11 @@ impl App {
 
     /// Height of the Data block, so the window and the renderer agree.
     pub fn data_height(&self) -> f32 {
-        crate::ui::data_height(self.cw_config_rows(), self.cw_fallback.is_some())
+        crate::ui::data_height(
+            self.cfg.source == Source::ChartsWatcher,
+            self.cw_config_rows(),
+            self.cw_fallback.is_some(),
+        )
     }
 
     /// How many saved configs the dropdown shows at once.
@@ -984,15 +1076,17 @@ impl App {
     fn tick(&mut self, ctx: &Context) {
         let now = self.now;
         self.handle_tray(ctx);
+
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.close_panel();
             self.detail = None;
             self.add_text.clear();
             self.search_hits.clear();
+            self.local_hits.clear();
             self.search_err = None;
-            self.search_for.clear();
+            self.search_query.clear();
+            self.yahoo_for = None;
             self.search_picked = 0;
-            self.search_looking = false;
         }
         if self.debug_input && ctx.input(|i| i.pointer.any_pressed()) {
             let pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
@@ -1020,8 +1114,7 @@ impl App {
             self.trigger_fetch(now);
         }
         self.ingest_stream(now);
-        self.schedule_search(now);
-        self.run_due_search(now);
+        self.update_search(now);
         if let Some((_, at)) = self.confirm_remove
             && now - at > 4.0
         {
@@ -1052,9 +1145,8 @@ impl App {
         self.panel_opened_at = self.now;
         self.focus_add = true;
         self.add_text = clean.to_uppercase();
-        self.search_for.clear();
-        self.search_hits.clear();
-        self.search_due = Some(self.now + 0.25);
+        self.search_query.clear();
+        self.search_due = None;
     }
 
     /// Height of the detail card plus its gap under the bar.
@@ -1075,7 +1167,7 @@ impl App {
             WidthMode::Fit => fit_width,
         };
         let want_w = if self.panel_open {
-            bar_w.max(PANEL_X * 2.0 + PANEL_W)
+            bar_w.max(PANEL_X * 2.0 + self.panel_w)
         } else {
             bar_w
         };
@@ -1171,6 +1263,21 @@ impl App {
     /// the PNG renderer.
     pub fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
         self.controls.clear();
+        // Every paste event is taken here, so it goes to the field that has
+        // focus exactly once, and a field never inserts it twice.
+        let mut pasted = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                egui::Event::Paste(text) => {
+                    pasted.push(text.clone());
+                    false
+                }
+                _ => true,
+            });
+        });
+        if let Some(text) = pasted.pop() {
+            self.paste_pending = Some(text);
+        }
         self.bar(ui, ctx);
         if let Some(index) = self.detail {
             self.detail_card(ui, ctx, index);
@@ -1179,6 +1286,18 @@ impl App {
             self.panel(ui, ctx);
         }
     }
+}
+
+/// Built-in rows first, then Yahoo's rows that are not already there.
+fn merge(local: Vec<Hit>, extra: Vec<Hit>) -> Vec<Hit> {
+    let mut out = local;
+    for hit in extra {
+        if !out.iter().any(|have| have.symbol.eq_ignore_ascii_case(&hit.symbol)) {
+            out.push(hit);
+        }
+    }
+    out.truncate(crate::find::LIMIT);
+    out
 }
 
 impl eframe::App for App {

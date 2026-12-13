@@ -4,8 +4,8 @@
 //! as a Windows GUI program and has no console to print to.
 
 use std::time::{Duration, Instant};
-use tickerbar::app::{App, BAR_H, DETAIL_H, PANEL_GAP};
-use tickerbar::config::{Config, Theme};
+use tickerbar::app::{App, BAR_H, DETAIL_H, PANEL_GAP, PANEL_W};
+use tickerbar::config::{Config, Source, Theme};
 use tickerbar::model::{Quote, fmt_local, fmt_local_time, fmt_price, fmt_volume};
 use tickerbar::stream::{Stream, StreamEvent};
 use tickerbar::{cw, shot, worker, yahoo};
@@ -59,8 +59,16 @@ fn main() {
             let mut tooltip = false;
             let mut detail = false;
             let mut debug = false;
+            let mut width = PANEL_W;
+            let mut skip = false;
+            let mut size = None;
             for arg in &args[1..] {
+                if skip {
+                    skip = false;
+                    continue;
+                }
                 match arg.as_str() {
+                    "--width" | "--panel-width" => skip = true,
                     "--panel" => panel = true,
                     "--light" => light = true,
                     "--tooltip" => tooltip = true,
@@ -69,13 +77,22 @@ fn main() {
                     other => path = Some(other.to_string()),
                 }
             }
+            let mut iter = args.iter();
+            while let Some(arg) = iter.next() {
+                if arg == "--width" || arg == "--panel-width" {
+                    size = iter.next().and_then(|value| value.parse::<f32>().ok());
+                }
+            }
+            if let Some(size) = size {
+                width = size;
+            }
             let Some(path) = path else {
                 eprintln!(
-                    "usage: tb-cli --render-shot out.png [--panel] [--light] [--tooltip] [--detail] [--debug-input]"
+                    "usage: tb-cli --render-shot out.png [--panel] [--light] [--tooltip] [--detail] [--debug-input] [--width N]"
                 );
                 std::process::exit(2);
             };
-            std::process::exit(render_shot(&path, panel, light, tooltip, detail, debug));
+            std::process::exit(render_shot(&path, panel, light, tooltip, detail, debug, width));
         }
         "-h" | "--help" => usage(),
         other => {
@@ -301,7 +318,7 @@ fn stream_check(symbols: Vec<String>, secs: f64) -> i32 {
     if ticks > 0 { 0 } else { 2 }
 }
 
-fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool, debug: bool) -> i32 {
+fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool, debug: bool, panel_w: f32) -> i32 {
     let mut cfg = Config::load();
     if light {
         cfg.theme = Theme::Light;
@@ -329,9 +346,28 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
     if panel {
         app.panel_open = true;
         app.render_panel = true;
-        // `aple` shows both a Yahoo row and a close match from the local list.
-        app.add_text = "aple".to_string();
-        app.apply_search("aple".to_string(), yahoo::search(&agent, "aple"));
+        app.panel_w = panel_w;
+        // The built-in list answers at once, so the shot needs no search call.
+        app.net_search = false;
+        app.add_text = "tlsa".to_string();
+        app.update_search(0.0);
+        // ChartsWatcher rows, so the whole Data section is in the picture.
+        app.put_token("cwt_9f2ab7d4e1");
+        app.cw_configs = vec![
+            cw::CwConfig {
+                id: "cfg_1".to_string(),
+                name: "Megacaps".to_string(),
+            },
+            cw::CwConfig {
+                id: "cfg_2".to_string(),
+                name: "Semis".to_string(),
+            },
+        ];
+        app.cw_config = "cfg_1".to_string();
+        app.set_source(Source::ChartsWatcher);
+        app.cw_test = Some("Token saved".to_string());
+        // The bar is drawn at its normal width; the panel keeps the width asked for.
+        app.cfg.width_mode = tickerbar::config::WidthMode::Fit;
     }
 
     // Let the real socket connect, so the screenshot shows the true stream state.
@@ -360,6 +396,7 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
     } else {
         BAR_H
     };
+    // The canvas is the bar's normal width; the panel keeps the width asked for.
     let width = 1440.0;
     match shot::render_png(&mut app, std::path::Path::new(path), width, height) {
         Ok(()) => {
