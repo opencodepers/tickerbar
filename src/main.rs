@@ -11,6 +11,9 @@ use tickerbar::config::Config;
 use tickerbar::icon;
 
 fn main() {
+    // `--debug-input` draws the last click and the control that took it at the
+    // bottom of the panel. It is off unless this flag is given.
+    let debug_input = std::env::args().any(|arg| arg == "--debug-input");
     let cfg = Config::load();
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Tickerbar")
@@ -21,7 +24,7 @@ fn main() {
         .with_resizable(false)
         .with_transparent(true)
         .with_taskbar(false)
-        .with_always_on_top();
+        .with_window_level(eframe::egui::WindowLevel::AlwaysOnTop);
     if let Some((width, height, rgba)) = icon::load() {
         viewport = viewport.with_icon(Arc::new(eframe::egui::IconData { rgba, width, height }));
     }
@@ -34,7 +37,12 @@ fn main() {
         viewport,
         ..Default::default()
     };
-    if let Err(err) = eframe::run_native("Tickerbar", options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
+    let build = move |cc: &eframe::CreationContext<'_>| {
+        let mut app = App::new(cc);
+        app.debug_input = debug_input;
+        Ok(Box::new(app) as Box<dyn eframe::App>)
+    };
+    if let Err(err) = eframe::run_native("Tickerbar", options, Box::new(build)) {
         eprintln!("Tickerbar could not start: {err}");
         std::process::exit(1);
     }

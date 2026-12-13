@@ -26,6 +26,15 @@ pub struct Pulse {
     pub start: f64,
 }
 
+/// One interactive area of the panel, kept so a click can be traced to it.
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub name: String,
+    pub rect: egui::Rect,
+    /// False for text fields: they take focus, and a click is not a command.
+    pub clickable: bool,
+}
+
 pub struct Entry {
     pub symbol: String,
     pub name: String,
@@ -74,6 +83,17 @@ pub struct App {
     pub cw_fallback: Option<String>,
     cw_seq: u64,
     cw_pending: u64,
+    /// Rects of the panel controls, filled while the panel is drawn.
+    pub controls: Vec<Control>,
+    /// The last control that answered a click, with the pointer position.
+    pub last_click: Option<(String, egui::Pos2)>,
+    /// `--debug-input`: show the click line at the bottom of the panel.
+    pub debug_input: bool,
+    pub debug_line: Option<String>,
+    /// Recent search and click events, oldest first.
+    pub debug_log: Vec<String>,
+    /// When the search in flight went out, for the 8 s deadline.
+    pub search_sent_at: Option<f64>,
     pub pulse: HashMap<String, Pulse>,
     pub spin_start: Option<f64>,
     pub last_attempt: Option<f64>,
@@ -239,6 +259,12 @@ impl App {
             cw_fallback: None,
             cw_seq: 0,
             cw_pending: 0,
+            controls: Vec::new(),
+            last_click: None,
+            debug_input: false,
+            debug_line: None,
+            debug_log: Vec::new(),
+            search_sent_at: None,
             pulse: HashMap::new(),
             spin_start: None,
             last_attempt: None,
@@ -457,12 +483,20 @@ impl App {
             }
         }
         while let Ok(msg) = self.fetcher.searches_rx.try_recv() {
+            // Logged before the filter, so a dropped message is visible.
+            self.log(format!(
+                "search recv #{} (applied up to #{})",
+                msg.seq, self.search_applied
+            ));
             if msg.seq >= self.search_applied {
                 self.search_applied = msg.seq;
                 self.apply_search(msg.query, msg.result);
                 let _ = now_unix;
+            } else {
+                self.log(format!("search #{} dropped: too old", msg.seq));
             }
         }
+        self.check_search_deadline(now);
     }
 
     /// Merge a fetch result. A failure keeps the last good price, marks it stale,
@@ -553,6 +587,9 @@ impl App {
         }
     }
 
+    /// How long a search may stay unanswered.
+    pub const SEARCH_DEADLINE: f64 = 8.0;
+
     pub fn run_due_search(&mut self, now: f64) {
         if let Some(due) = self.search_due
             && now >= due
@@ -563,9 +600,40 @@ impl App {
             let text = self.add_text.trim().to_string();
             self.search_for = text.clone();
             self.search_looking = true;
+            self.search_sent_at = Some(now);
             self.search_picked = 0;
+            self.log(format!("search send #{seq} \u{201c}{text}\u{201d}"));
             self.fetcher.search(seq, text);
         }
+    }
+
+    /// A search that never answers must not leave the panel on "Looking\u{2026}".
+    /// After 8 s the pending state is cleared and a plain line takes its place.
+    pub fn check_search_deadline(&mut self, now: f64) {
+        if !self.search_looking {
+            return;
+        }
+        let Some(sent) = self.search_sent_at else {
+            self.search_sent_at = Some(now);
+            return;
+        };
+        if now - sent < Self::SEARCH_DEADLINE {
+            return;
+        }
+        self.search_looking = false;
+        self.search_sent_at = None;
+        self.search_due = None;
+        let text = self.search_for.clone();
+        let text = if text.is_empty() {
+            self.add_text.trim().to_string()
+        } else {
+            text
+        };
+        self.search_err = Some(format!(
+            "The search for \u{201c}{text}\u{201d} timed out after {} seconds.",
+            Self::SEARCH_DEADLINE as u64
+        ));
+        self.log(format!("search deadline hit for \u{201c}{text}\u{201d}"));
     }
 
     /// Take one search answer. Yahoo first, then the local list for the near
@@ -573,6 +641,7 @@ impl App {
     /// are already on screen and records the reason.
     pub fn apply_search(&mut self, query: String, result: Result<Vec<Hit>, String>) {
         self.search_looking = false;
+        self.search_sent_at = None;
         self.search_for = query.clone();
         match result {
             Ok(mut hits) => {
@@ -889,7 +958,13 @@ impl App {
 
     pub fn panel_height(&self) -> f32 {
         let note = self.search_note().is_some();
-        crate::ui::panel_height_for(self.entries.len(), self.search_hits.len(), note, self.data_height())
+        crate::ui::panel_height_for(
+            self.entries.len(),
+            self.search_hits.len(),
+            note,
+            self.data_height(),
+            self.debug_input,
+        )
     }
 
     /// Height of the Data block, so the window and the renderer agree.
@@ -918,6 +993,14 @@ impl App {
             self.search_for.clear();
             self.search_picked = 0;
             self.search_looking = false;
+        }
+        if self.debug_input && ctx.input(|i| i.pointer.any_pressed()) {
+            let pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+            let name = self
+                .control_at(pos)
+                .map(|control| control.name.clone())
+                .unwrap_or_else(|| "nothing".to_string());
+            self.debug_line = Some(format!("click ({:.0}, {:.0}) -> {name}", pos.x, pos.y));
         }
         if self.panel_open && !self.search_hits.is_empty() {
             // Enter and the arrows walk the list; the text field keeps the rest.
@@ -1040,9 +1123,54 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------- input ----
+
+    /// Remember one panel control, so a click can be traced to it.
+    pub fn register(&mut self, name: impl Into<String>, rect: egui::Rect) {
+        self.controls.push(Control {
+            name: name.into(),
+            rect,
+            clickable: true,
+        });
+    }
+
+    /// Same, for a text field or the panel background: it takes focus or keeps
+    /// a click from falling through, and is not a command of its own.
+    pub fn register_passive(&mut self, name: impl Into<String>, rect: egui::Rect) {
+        self.controls.push(Control {
+            name: name.into(),
+            rect,
+            clickable: false,
+        });
+    }
+
+    /// Register a control and, when it answered a click, record it.
+    pub fn track(&mut self, name: impl Into<String>, rect: egui::Rect, clicked: bool, ctx: &Context) {
+        let name = name.into();
+        self.register(name.clone(), rect);
+        if clicked {
+            let pos = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_else(|| rect.center());
+            self.last_click = Some((name.clone(), pos));
+            self.log(format!("click ({:.0}, {:.0}) -> {name}", pos.x, pos.y));
+        }
+    }
+
+    /// The registered control under this point, topmost first.
+    pub fn control_at(&self, pos: egui::Pos2) -> Option<&Control> {
+        self.controls.iter().rev().find(|control| control.rect.contains(pos))
+    }
+
+    pub fn log(&mut self, line: impl Into<String>) {
+        self.debug_log.push(line.into());
+        if self.debug_log.len() > 40 {
+            self.debug_log.remove(0);
+        }
+    }
+
     /// Draw the whole bar (and panel) into `ui`. Shared by the live window and
     /// the PNG renderer.
-    pub(crate) fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+    pub fn draw_ui(&mut self, ui: &mut egui::Ui, ctx: &Context) {
+        self.controls.clear();
         self.bar(ui, ctx);
         if let Some(index) = self.detail {
             self.detail_card(ui, ctx, index);

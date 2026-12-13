@@ -167,7 +167,11 @@ impl Fetcher {
             .spawn(move || {
                 let agent = yahoo::agent();
                 while let Ok((seq, query)) = search_rx.recv() {
-                    let result = yahoo::search(&agent, &query);
+                    // A panic must not kill the thread and leave the panel on
+                    // "Looking\u{2026}" for ever: the answer always goes back.
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| yahoo::search(&agent, &query)))
+                            .unwrap_or_else(|_| Err("the search worker stopped while looking".to_string()));
                     if search_res_tx.send(SearchMsg { seq, query, result }).is_err() {
                         break;
                     }

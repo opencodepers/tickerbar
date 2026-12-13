@@ -1,5 +1,8 @@
 //! Tickerbar: a thin always-on-top strip with live stock prices.
 
+/// The drawing library, re-exported so the tests can feed pointer events.
+pub use eframe::egui;
+
 pub mod app;
 pub mod config;
 pub mod cw;

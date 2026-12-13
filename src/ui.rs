@@ -25,6 +25,8 @@ const FOOTER_H: f32 = 46.0;
 const CONFIG_H: f32 = 22.0;
 /// The Test and Save row.
 const BUTTON_H: f32 = 26.0;
+/// The `--debug-input` line.
+const DEBUG_H: f32 = 18.0;
 /// Width of the tiny sparkline inside a bar block.
 const SPARK_W: f32 = 40.0;
 
@@ -40,7 +42,7 @@ pub(crate) fn data_height(rows: usize, fallback: bool) -> f32 {
         + if fallback { 16.0 } else { 0.0 }
 }
 
-pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32) -> f32 {
+pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32, debug: bool) -> f32 {
     PANEL_PAD
         + HEADER_H
         + stocks as f32 * ROW_H
@@ -52,8 +54,18 @@ pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32
         + SETTINGS_H
         + 5.0 * SETTING_ROW_H
         + data
+        + if debug { DEBUG_H } else { 0.0 }
         + FOOTER_H
         + PANEL_PAD
+}
+
+/// One legible geometry helper: the i-th cell of a segmented control.
+fn seg_cell(rect: Rect, index: usize, count: usize) -> Rect {
+    let width = rect.width() / count.max(1) as f32;
+    Rect::from_min_size(
+        pos2(rect.left() + width * index as f32, rect.top()),
+        vec2(width, rect.height()),
+    )
 }
 
 /// Draw a small line chart of `values` inside `rect`.
@@ -666,7 +678,13 @@ impl App {
         let frame = ui.painter().with_clip_rect(full);
         shadow(&frame, panel, p, self.cfg.theme);
         frame.rect_filled(panel, corner(R_LG), p.surface);
-        frame.rect_stroke(panel, corner(R_LG), stroke(1.0, p.line), StrokeKind::Inside);
+        // The panel keeps a click from falling through to the bar. It is
+        // registered BEFORE the controls: egui gives the click to the widget
+        // added last, so a background registered here can never sit on top of
+        // a button. (Registered at the end it swallowed every click.)
+        let background = ui.interact(panel, ui.scope_id().with("panel-bg"), Sense::click());
+        let _ = &background;
+        self.register_passive("panel", panel);
         let painter = ui.painter().with_clip_rect(panel.shrink(1.5));
         let left = panel.left() + PANEL_PAD;
         let right = panel.right() - PANEL_PAD;
@@ -728,25 +746,35 @@ impl App {
             let down_rect = Rect::from_min_size(pos2(right - 48.0, y + 9.0), vec2(22.0, 22.0));
             let up_rect = Rect::from_min_size(pos2(right - 74.0, y + 9.0), vec2(22.0, 22.0));
             let confirming = matches!(self.confirm_remove, Some((i, _)) if i == index);
-            if let Some(clicked) = icon_button(ui, &painter, up_rect, p, index > 0, Icon::Up)
-                && clicked
-            {
+            let up = icon_button(ui, &painter, up_rect, p, index > 0, Icon::Up) == Some(true);
+            if index > 0 {
+                self.track(format!("row{index}-up"), up_rect, up, ctx);
+            } else {
+                self.register_passive(format!("row{index}-up"), up_rect);
+            }
+            if up {
                 move_index = Some((index, true));
             }
-            if let Some(clicked) = icon_button(ui, &painter, down_rect, p, index + 1 < self.entries.len(), Icon::Down)
-                && clicked
-            {
+            let down =
+                icon_button(ui, &painter, down_rect, p, index + 1 < self.entries.len(), Icon::Down) == Some(true);
+            if index + 1 < self.entries.len() {
+                self.track(format!("row{index}-down"), down_rect, down, ctx);
+            } else {
+                self.register_passive(format!("row{index}-down"), down_rect);
+            }
+            if down {
                 move_index = Some((index, false));
             }
-            if let Some(clicked) = icon_button(
+            let removed = icon_button(
                 ui,
                 &painter,
                 remove_rect,
                 p,
                 true,
                 if confirming { Icon::Check } else { Icon::Close },
-            ) && clicked
-            {
+            ) == Some(true);
+            self.track(format!("row{index}-remove"), remove_rect, removed, ctx);
+            if removed {
                 if confirming {
                     remove_index = Some(index);
                 } else {
@@ -771,11 +799,11 @@ impl App {
         if let Some(index) = remove_index {
             self.remove(index);
         }
-        // Add a stock.
+        // Add a stock. The field carries no outline: the panel needs no frame.
         y += GAP;
         let field = Rect::from_min_size(pos2(left, y), vec2(right - left, FIELD_H));
         painter.rect_filled(field, corner(R_MD), p.surface_2);
-        painter.rect_stroke(field, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+        self.register_passive("add-field", field);
         let edit_rect = field.shrink2(vec2(9.0, 0.0));
         let response = ui.put(
             edit_rect,
@@ -847,7 +875,9 @@ impl App {
                 let right_text = hit.why.clone().unwrap_or_else(|| hit.exchange.clone());
                 let colour = if hit.why.is_some() { p.muted } else { p.faint };
                 txt_r(&painter, right, y + 14.0, right_text, theme::f_mono(10.0), colour);
-                if resp.clicked() {
+                let clicked = resp.clicked();
+                self.track(format!("hit:{}", hit.symbol), row, clicked, ctx);
+                if clicked {
                     self.search_picked = index;
                     self.add_picked();
                 }
@@ -880,22 +910,35 @@ impl App {
         }
         let mut poll_change = None;
         let chips_w = 5.0 * 34.0;
-        if let Some(pick) = segmented(
+        let poll_rect = Rect::from_min_size(pos2(right - chips_w, y + 5.0), vec2(chips_w, 20.0));
+        let poll_labels = ["1s", "2s", "5s", "10s", "30s"];
+        let poll_pick = segmented(
             ui,
             &painter,
-            Rect::from_min_size(pos2(right - chips_w, y + 5.0), vec2(chips_w, 20.0)),
-            &["1s", "2s", "5s", "10s", "30s"],
+            poll_rect,
+            &poll_labels,
             POLL_CHOICES.iter().position(|s| *s == self.cfg.poll_secs),
             p,
-        ) {
+        );
+        for (index, label) in poll_labels.iter().enumerate() {
+            self.track(
+                format!("poll:{label}"),
+                seg_cell(poll_rect, index, poll_labels.len()),
+                poll_pick == Some(index),
+                ctx,
+            );
+        }
+        if let Some(pick) = poll_pick {
             poll_change = POLL_CHOICES.get(pick).copied();
         }
         y += SETTING_ROW_H;
+        let width_rect = Rect::from_min_size(pos2(right - 88.0, y + 5.0), vec2(88.0, 20.0));
+        let width_labels = ["Full", "Fit"];
         let width_pick = segmented(
             ui,
             &painter,
-            Rect::from_min_size(pos2(right - 88.0, y + 5.0), vec2(88.0, 20.0)),
-            &["Full", "Fit"],
+            width_rect,
+            &width_labels,
             Some(if self.cfg.width_mode == crate::config::WidthMode::Full {
                 0
             } else {
@@ -903,6 +946,14 @@ impl App {
             }),
             p,
         );
+        for (index, label) in width_labels.iter().enumerate() {
+            self.track(
+                format!("width:{label}"),
+                seg_cell(width_rect, index, width_labels.len()),
+                width_pick == Some(index),
+                ctx,
+            );
+        }
         if let Some(pick) = width_pick {
             self.cfg.width_mode = if pick == 0 {
                 crate::config::WidthMode::Full
@@ -913,11 +964,13 @@ impl App {
             self.save();
         }
         y += SETTING_ROW_H;
+        let theme_rect = Rect::from_min_size(pos2(right - 120.0, y + 5.0), vec2(120.0, 20.0));
+        let theme_labels = ["Dark", "Light"];
         let theme_pick = segmented(
             ui,
             &painter,
-            Rect::from_min_size(pos2(right - 120.0, y + 5.0), vec2(120.0, 20.0)),
-            &["Dark", "Light"],
+            theme_rect,
+            &theme_labels,
             Some(if self.cfg.theme == crate::config::Theme::Dark {
                 0
             } else {
@@ -925,10 +978,19 @@ impl App {
             }),
             p,
         );
+        for (index, label) in theme_labels.iter().enumerate() {
+            self.track(
+                format!("theme:{label}"),
+                seg_cell(theme_rect, index, theme_labels.len()),
+                theme_pick == Some(index),
+                ctx,
+            );
+        }
         y += SETTING_ROW_H;
         let toggle_rect = Rect::from_min_size(pos2(right - 34.0, y + 8.0), vec2(34.0, 18.0));
         let toggle = ui.interact(toggle_rect, ui.scope_id().with("toggle-after"), Sense::click());
         paint_toggle(&painter, toggle_rect, self.cfg.show_after_hours, p, toggle.hovered());
+        self.track("after-hours", toggle_rect, toggle.clicked(), ctx);
         if toggle.clicked() {
             self.toggle_after_hours();
         }
@@ -948,6 +1010,7 @@ impl App {
             theme::f_text(11.0),
             p.text,
         );
+        self.track("check-now", check_rect, check.clicked(), ctx);
         if check.clicked() {
             self.last_attempt = None;
             self.need_fetch = true;
@@ -966,23 +1029,33 @@ impl App {
             p.muted,
         );
         let source_rect = Rect::from_min_size(pos2(right - 190.0, y + 5.0), vec2(190.0, 20.0));
+        let source_labels = ["Yahoo", "ChartsWatcher"];
         let source_pick = segmented(
             ui,
             &painter,
             source_rect,
-            &["Yahoo", "ChartsWatcher"],
+            &source_labels,
             Some(match self.cfg.source {
                 Source::Yahoo => 0,
                 Source::ChartsWatcher => 1,
             }),
             p,
         );
+        for (index, label) in source_labels.iter().enumerate() {
+            self.track(
+                format!("source:{label}"),
+                seg_cell(source_rect, index, source_labels.len()),
+                source_pick == Some(index),
+                ctx,
+            );
+        }
         y += SETTING_ROW_H;
         // Token: masked with dots until the show button is used.
         txt(&painter, left, y + 14.0, "Token", theme::f_text(11.5), p.muted);
         let token_rect = Rect::from_min_size(pos2(left + 62.0, y + 3.0), vec2(right - 50.0 - (left + 62.0), 24.0));
         painter.rect_filled(token_rect, corner(R_MD), p.surface_2);
         painter.rect_stroke(token_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+        self.register_passive("token-field", token_rect);
         ui.put(
             token_rect.shrink2(vec2(8.0, 0.0)),
             egui::TextEdit::singleline(&mut self.cw_token)
@@ -1006,6 +1079,7 @@ impl App {
             theme::f_mono(10.0),
             if show.hovered() { p.text } else { p.faint },
         );
+        self.track("show-token", show_rect, show.clicked(), ctx);
         if show.clicked() {
             self.cw_show_token = !self.cw_show_token;
         }
@@ -1020,6 +1094,7 @@ impl App {
             stroke(1.0, p.line_strong),
             StrokeKind::Inside,
         );
+        self.register_passive("config-field", config_rect);
         ui.put(
             config_rect.shrink2(vec2(8.0, 0.0)),
             egui::TextEdit::singleline(&mut self.cw_config)
@@ -1030,13 +1105,15 @@ impl App {
                 .desired_width(config_rect.width() - 16.0),
         );
         let list_rect = Rect::from_min_size(pos2(right - 52.0, y + 4.0), vec2(52.0, 22.0));
-        if small_button(
+        let list_clicked = small_button(
             ui,
             &painter,
             list_rect,
             if self.cw_listing { "List\u{2026}" } else { "List" },
             p,
-        ) {
+        );
+        self.track("list-configs", list_rect, list_clicked, ctx);
+        if list_clicked {
             self.list_configs();
         }
         y += SETTING_ROW_H;
@@ -1066,8 +1143,10 @@ impl App {
                     theme::f_text(11.0),
                     if picked { p.text } else { p.muted },
                 );
-                txt_r(&painter, right, y + CONFIG_H / 2.0, id, theme::f_mono(9.5), p.faint);
-                if resp.clicked() {
+                txt_r(&painter, right, y + CONFIG_H / 2.0, &id, theme::f_mono(9.5), p.faint);
+                let clicked = resp.clicked();
+                self.track(format!("config:{id}"), row, clicked, ctx);
+                if clicked {
                     self.pick_config(index);
                 }
                 y += CONFIG_H;
@@ -1085,10 +1164,14 @@ impl App {
             let line = truncate(ui, &line, theme::f_mono(9.5), right - 130.0 - left);
             txt(&painter, left, y + 13.0, line, theme::f_mono(9.5), colour);
         }
-        if small_button(ui, &painter, test_rect, "Test", p) {
+        let tested = small_button(ui, &painter, test_rect, "Test", p);
+        self.track("test", test_rect, tested, ctx);
+        if tested {
             self.test_connection();
         }
-        if small_button(ui, &painter, save_rect, "Save", p) {
+        let saved = small_button(ui, &painter, save_rect, "Save", p);
+        self.track("save", save_rect, saved, ctx);
+        if saved {
             self.save_data();
         }
         y += BUTTON_H;
@@ -1101,6 +1184,13 @@ impl App {
             );
             txt(&painter, left, y + 8.0, line, theme::f_mono(9.5), p.danger);
             y += 16.0;
+        }
+        // `--debug-input`: the last click and the control that took it.
+        if self.debug_input {
+            let line = self.debug_line.clone().unwrap_or_else(|| "no click yet".to_string());
+            let line = truncate(ui, &line, theme::f_mono(9.5), right - left);
+            txt(&painter, left, y + 9.0, line, theme::f_mono(9.5), p.warning);
+            y += DEBUG_H;
         }
         if let Some(pick) = source_pick {
             self.set_source(if pick == 0 {
@@ -1145,8 +1235,6 @@ impl App {
             theme::f_mono(10.5),
             p.muted,
         );
-        // Clicks on the panel itself never close it.
-        let _ = ui.interact(panel, ui.scope_id().with("panel-bg"), Sense::click());
     }
 }
 

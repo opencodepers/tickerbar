@@ -58,20 +58,24 @@ fn main() {
             let mut light = false;
             let mut tooltip = false;
             let mut detail = false;
+            let mut debug = false;
             for arg in &args[1..] {
                 match arg.as_str() {
                     "--panel" => panel = true,
                     "--light" => light = true,
                     "--tooltip" => tooltip = true,
                     "--detail" => detail = true,
+                    "--debug-input" => debug = true,
                     other => path = Some(other.to_string()),
                 }
             }
             let Some(path) = path else {
-                eprintln!("usage: tb-cli --render-shot out.png [--panel] [--light] [--tooltip] [--detail]");
+                eprintln!(
+                    "usage: tb-cli --render-shot out.png [--panel] [--light] [--tooltip] [--detail] [--debug-input]"
+                );
                 std::process::exit(2);
             };
-            std::process::exit(render_shot(&path, panel, light, tooltip, detail));
+            std::process::exit(render_shot(&path, panel, light, tooltip, detail, debug));
         }
         "-h" | "--help" => usage(),
         other => {
@@ -297,7 +301,7 @@ fn stream_check(symbols: Vec<String>, secs: f64) -> i32 {
     if ticks > 0 { 0 } else { 2 }
 }
 
-fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool) -> i32 {
+fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool, debug: bool) -> i32 {
     let mut cfg = Config::load();
     if light {
         cfg.theme = Theme::Light;
@@ -318,6 +322,10 @@ fn render_shot(path: &str, panel: bool, light: bool, tooltip: bool, detail: bool
         .collect();
     app.apply_results(results, 0.0, Instant::now());
 
+    if debug {
+        app.debug_input = true;
+        app.debug_line = Some("click (214, 498) -> theme:Light".to_string());
+    }
     if panel {
         app.panel_open = true;
         app.render_panel = true;
