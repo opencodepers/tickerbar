@@ -11,7 +11,8 @@ pub struct SymbolMark {
     pub kind: &'static str,
 }
 
-/// Every symbol the built-in search knows.
+/// Every symbol the built-in search knows: the S&P 500, the Nasdaq-100,
+/// the big indices, liquid ETFs, crypto and FX.
 pub static SYMBOLS: &[SymbolMark] = &[
     SymbolMark {
         ticker: "A",
@@ -4377,5 +4378,270 @@ pub static SYMBOLS: &[SymbolMark] = &[
         ticker: "^IXIC",
         name: "NASDAQ Composite",
         kind: "index",
+    },
+    SymbolMark {
+        ticker: "SPX",
+        name: "S&P 500 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "NDX",
+        name: "Nasdaq 100 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "DJI",
+        name: "Dow Jones Industrial Average",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "RUT",
+        name: "Russell 2000 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "VIX",
+        name: "CBOE Volatility Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "FTSE",
+        name: "FTSE 100 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "DAX",
+        name: "DAX Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "CAC",
+        name: "CAC 40 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "STOXX50E",
+        name: "Euro Stoxx 50 Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "N225",
+        name: "Nikkei 225",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "HSI",
+        name: "Hang Seng Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "SSEC",
+        name: "Shanghai Composite",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "KOSPI",
+        name: "KOSPI Composite",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "GSPTSE",
+        name: "S&P/TSX Composite",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "BVSP",
+        name: "Bovespa Index",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "AXJO",
+        name: "S&P/ASX 200",
+        kind: "index",
+    },
+    SymbolMark {
+        ticker: "SPY",
+        name: "SPDR S&P 500 ETF Trust",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "QQQ",
+        name: "Invesco QQQ Trust",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "DIA",
+        name: "SPDR Dow Jones ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "IWM",
+        name: "iShares Russell 2000 ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "VXX",
+        name: "iPath VIX Short Term ETN",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "TLT",
+        name: "iShares 20+ Year Treasury ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "GLD",
+        name: "SPDR Gold Shares",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "SLV",
+        name: "iShares Silver Trust",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "USO",
+        name: "United States Oil Fund",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLE",
+        name: "Energy Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLF",
+        name: "Financial Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLK",
+        name: "Technology Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLV",
+        name: "Health Care Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLI",
+        name: "Industrial Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLP",
+        name: "Consumer Staples Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLY",
+        name: "Consumer Discretionary Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLU",
+        name: "Utilities Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XLB",
+        name: "Materials Select Sector SPDR",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "ARKK",
+        name: "ARK Innovation ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "SOXL",
+        name: "Direxion Semiconductor Bull 3X",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "TQQQ",
+        name: "ProShares UltraPro QQQ",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "SQQQ",
+        name: "ProShares UltraPro Short QQQ",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "HYG",
+        name: "iShares High Yield Corporate Bond ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "EEM",
+        name: "iShares MSCI Emerging Markets ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "EFA",
+        name: "iShares MSCI EAFE ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "SMH",
+        name: "VanEck Semiconductor ETF",
+        kind: "etf",
+    },
+    SymbolMark {
+        ticker: "XRP-USD",
+        name: "XRP US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "ADA-USD",
+        name: "Cardano US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "AVAX-USD",
+        name: "Avalanche US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "DOT-USD",
+        name: "Polkadot US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "LINK-USD",
+        name: "Chainlink US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "LTC-USD",
+        name: "Litecoin US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "BCH-USD",
+        name: "Bitcoin Cash US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "SHIB-USD",
+        name: "Shiba Inu US Dollar",
+        kind: "crypto",
+    },
+    SymbolMark {
+        ticker: "GBPEUR=X",
+        name: "British Pound / Euro",
+        kind: "fx",
+    },
+    SymbolMark {
+        ticker: "AUDUSD=X",
+        name: "Australian Dollar / US Dollar",
+        kind: "fx",
+    },
+    SymbolMark {
+        ticker: "EURGBP=X",
+        name: "Euro / British Pound",
+        kind: "fx",
     },
 ];
