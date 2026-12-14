@@ -39,33 +39,17 @@ fn no_block_overlaps_the_clock_at_900_and_380() {
             assert!(layout.area.right() <= layout.divider_x);
             assert!(layout.divider_x < layout.clock.left());
             assert!(layout.clock.right() <= width - strip::RIGHT_W + 0.5);
-            match mode {
-                WidthMode::Full => assert_eq!(layout.rows, 2, "{width}: Full wraps onto a second row"),
-                WidthMode::Fit => assert_eq!(layout.rows, 1, "{width}: Fit keeps one row"),
-            }
+            assert_eq!(layout.rows, 1, "{mode:?} at {width}: keeps one row");
         }
     }
 }
 
 #[test]
-fn the_full_bar_grows_by_one_row() {
+fn full_keeps_one_row() {
     let all = widths(12);
     let layout = strip::layout(WidthMode::Full, bar(900.0), STRIP_LEFT, &all, CLOCK_W, 0.0);
-    assert_eq!(layout.rows, 2);
-    assert_eq!(layout.height(), 2.0 * strip::ROW_H);
-    // The second row starts under the first, at the same left edge.
-    let first = layout
-        .blocks
-        .iter()
-        .find(|(_, rect)| rect.top() == 0.0)
-        .map(|(_, r)| r.left());
-    let second = layout
-        .blocks
-        .iter()
-        .find(|(_, rect)| rect.top() > 0.0)
-        .map(|(_, r)| r.left());
-    assert_eq!(first, second);
-    // One row when the symbols fit.
+    assert_eq!(layout.rows, 1);
+    assert_eq!(layout.height(), strip::ROW_H);
     let few = widths(2);
     let one = strip::layout(WidthMode::Full, bar(900.0), STRIP_LEFT, &few, CLOCK_W, 0.0);
     assert_eq!(one.rows, 1);

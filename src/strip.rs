@@ -20,6 +20,26 @@ pub const SCROLL_SPEED: f32 = 18.0;
 /// The strip keeps at least this much room; the clock text is cut instead.
 pub const MIN_STRIP: f32 = 150.0;
 
+/// State for one scrolling strip.
+#[derive(Clone, Debug)]
+pub struct StripState {
+    pub scroll: f32,
+    pub velocity: f32,
+    pub dragging: bool,
+    pub drag_samples: Vec<(f64, f32)>,
+}
+
+impl Default for StripState {
+    fn default() -> Self {
+        Self {
+            scroll: 0.0,
+            velocity: 0.0,
+            dragging: false,
+            drag_samples: Vec::new(),
+        }
+    }
+}
+
 /// One layout of the strip for one width and one mode.
 #[derive(Clone, Debug)]
 pub struct Strip {
@@ -81,35 +101,28 @@ pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock
 
     match mode {
         WidthMode::Full => {
-            // Row by row: the second row takes what the first could not. A
-            // block wider than the strip is cut at its edge, never at the clock.
-            let mut row = 0usize;
-            let mut x = strip_left;
+            // One row. A bar that overflows scrolls like Fit mode, drawing a
+            // second copy of the blocks one period later so the loop is seamless.
+            let overflow = period > area.width() + 0.5;
+            offset = if overflow && period > 0.0 {
+                scroll.rem_euclid(period)
+            } else {
+                0.0
+            };
+            let copies = if overflow { 2 } else { 1 };
+            let mut start = 0.0;
             for (index, width) in widths.iter().copied().enumerate() {
-                if x + width > strip_right + 0.5 && x > strip_left + 0.5 {
-                    if row == 1 {
-                        break;
+                for copy in 0..copies {
+                    let x = strip_left + start + copy as f32 * period - offset;
+                    let rect = Rect::from_min_size(pos2(x, bar.top()), vec2(width, ROW_H));
+                    let visible = rect.intersect(area);
+                    if visible.width() > 0.5 && visible.height() > 0.5 {
+                        blocks.push((index, visible));
                     }
-                    row = 1;
-                    rows = 2;
-                    x = strip_left;
                 }
-                let top = bar.top() + row as f32 * ROW_H;
-                let shown = width.min(strip_right - x);
-                if shown > 0.5 {
-                    blocks.push((index, Rect::from_min_size(pos2(x, top), vec2(shown, ROW_H))));
-                }
-                if shown < width - 0.5 {
-                    if row == 1 {
-                        break;
-                    }
-                    row = 1;
-                    rows = 2;
-                    x = strip_left;
-                    continue;
-                }
-                x += width;
+                start += width;
             }
+            rows = 1;
         }
         WidthMode::Fit => {
             // One row, one loop: the strip moves left and the tail follows it,

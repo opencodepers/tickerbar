@@ -29,17 +29,9 @@ const DEBUG_H: f32 = 18.0;
 /// Width of the tiny sparkline inside a bar block.
 const SPARK_W: f32 = 40.0;
 /// Mockup top-bar block gap and sparkline size.
-pub const BAR_ITEM_GAP: f32 = 8.0;
-pub const BAR_SPARK_W: f32 = 56.0;
+pub const BAR_ITEM_GAP: f32 = 7.0;
+pub const BAR_SPARK_W: f32 = 48.0;
 pub const BAR_SPARK_H: f32 = 18.0;
-/// Mockup sidebar geometry.
-pub const SIDEBAR_W: f32 = 224.0;
-pub const SIDEBAR_HEADER_H: f32 = 44.0;
-pub const SIDEBAR_TABS_H: f32 = 28.0;
-pub const SIDEBAR_TABS_GAP: f32 = 3.0;
-pub const SIDEBAR_ROW_RANK_W: f32 = 14.0;
-pub const SIDEBAR_ROW_GAP: f32 = 8.0;
-pub const SIDEBAR_ROW_SYM_X: f32 = 34.0;
 /// One grey line under a control.
 const GREY_H: f32 = 16.0;
 /// The Source segmented control, ending on the panel's right edge.
@@ -96,13 +88,6 @@ pub fn detail_height_for(rows: usize) -> f32 {
 pub const fn header_row_height(ascent: f32, padding: f32) -> f32 {
     ascent + padding
 }
-
-/// Height of the sidebar for a given number of rows and row height.
-pub const fn sidebar_height_for(rows: usize, row_h: f32) -> f32 {
-    72.0 + rows as f32 * row_h + 32.0
-}
-
-pub const SIDEBAR_H: f32 = sidebar_height_for(8, 40.0);
 
 /// One legible geometry helper: the i-th cell of a segmented control.
 fn seg_cell(rect: Rect, index: usize, count: usize) -> Rect {
@@ -164,7 +149,7 @@ impl App {
             .unwrap_or(full.left() + 60.0);
         let x = block_x.min(full.right() - DETAIL_W - 6.0).max(full.left() + 6.0);
         let rect = Rect::from_min_size(
-            pos2(x, self.bar_height() + PANEL_GAP),
+            pos2(x, self.stack_height() + PANEL_GAP),
             vec2(DETAIL_W, self.detail_height()),
         );
         self.detail_rect = Some(rect);
@@ -522,7 +507,8 @@ impl App {
         let clock_w = Self::text_width(ui, &clock_text, theme::f_clock());
         let row_h = crate::strip::ROW_H;
         // One block, measured but not yet placed.
-        struct Piece {
+        #[derive(Clone)]
+        struct BlockPiece {
             symbol: String,
             price: String,
             pct: String,
@@ -533,9 +519,10 @@ impl App {
             candles: Vec<f32>,
             width: f32,
             freshness: &'static str,
+            rank: Option<usize>,
         }
         let gap = crate::ui::BAR_ITEM_GAP;
-        let mut pieces: Vec<Piece> = Vec::with_capacity(self.entries.len());
+        let mut pieces: Vec<BlockPiece> = Vec::with_capacity(self.entries.len());
         for index in 0..self.entries.len() {
             let entry = &self.entries[index];
             let symbol = entry.symbol.clone();
@@ -576,7 +563,7 @@ impl App {
             let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
             let after_gap = if after_w > 0.0 { gap } else { 0.0 };
             let width = sym_w + gap + price_w + gap + pct_w + after_gap + after_w + spark_gap + spark_w;
-            pieces.push(Piece {
+            pieces.push(BlockPiece {
                 symbol,
                 price,
                 pct,
@@ -587,24 +574,20 @@ impl App {
                 candles,
                 width,
                 freshness,
+                rank: None,
             });
         }
         let widths: Vec<f32> = pieces.iter().map(|piece| piece.width).collect();
         // The strip starts right of the drag handle and the menu glyph.
-        let sidebar_offset = if self.sidebar_open {
-            self.sidebar_width + 8.0
-        } else {
-            0.0
-        };
-        let base = full.left() + sidebar_offset;
-        let strip_left = base + 9.0 + 14.0 + 4.0 + 18.0 + 12.0;
+        let base = full.left();
+        let strip_left = base + 9.0 + 14.0 + 4.0 + 18.0 + 4.0 + 18.0 + 12.0;
         let strip = crate::strip::layout(
             self.cfg.width_mode,
             full,
             strip_left,
             &widths,
             clock_w,
-            self.strip_scroll,
+            self.watch_strip.scroll,
         );
         // The Fit strip moves left, slowly. It stops under the pointer, and a
         // strip that fits never moves at all.
@@ -614,11 +597,14 @@ impl App {
                 .is_some_and(|pos| self.block_rects.iter().any(|rect| rect.contains(pos)));
             if hovering {
                 ctx.request_repaint_after(Duration::from_millis(200));
-            } else if self.cfg.width_mode == WidthMode::Fit {
+            } else {
                 let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05) as f32;
-                self.strip_scroll = (self.strip_scroll + dt * crate::strip::SCROLL_SPEED).rem_euclid(strip.period);
+                self.watch_strip.scroll =
+                    (self.watch_strip.scroll + dt * crate::strip::SCROLL_SPEED).rem_euclid(strip.period);
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
+        } else {
+            self.watch_strip.scroll = 0.0;
         }
         self.bar_rows = strip.rows;
         self.clock_rect = strip.clock;
@@ -663,246 +649,45 @@ impl App {
             child_click = true;
             self.toggle_panel(self.now);
         }
-        // Blocks, clipped to the strip: nothing reaches the clock.
-        // Sidebar hangs below the bar at the left edge (mockup shape).
-        if self.sidebar_open {
-            let side_rect = Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(self.sidebar_width, SIDEBAR_H));
-            self.sidebar_rect = Some(side_rect);
-            painter.rect_filled(side_rect, 0.0, p.surface);
-            painter.rect_stroke(side_rect, 0.0, stroke(1.0, p.line), StrokeKind::Inside);
-            // header row: back chevron + "Top gainers" + green LIVE pill
-            let chev_rect = Rect::from_min_size(pos2(side_rect.left() + 8.0, side_rect.top() + 10.0), vec2(24.0, 24.0));
-            let chev = ui.interact(chev_rect, ui.scope_id().with("sidebar-chev"), Sense::click());
-            if chev.clicked() {
-                self.sidebar_open = false;
-                self.cfg.sidebar_open = false;
-                self.save();
-            }
-            txt(
-                &painter,
-                chev_rect.left() + 4.0,
-                chev_rect.center().y,
-                "<",
-                theme::f_text(14.0),
-                p.muted,
-            );
-            txt(
-                &painter,
-                side_rect.left() + 40.0,
-                side_rect.top() + SIDEBAR_HEADER_H / 2.0,
-                "Top gainers",
-                theme::f_text_semibold(14.0),
-                p.text,
-            );
-            // LIVE pill
-            let live_font = theme::f_text_semibold(10.0);
-            let live_text_w = Self::text_width(ui, "LIVE", live_font.clone());
-            let live_w = 6.0 + 5.0 + live_text_w + 12.0;
-            let live_h = 14.0;
-            let live_rect = Rect::from_min_size(
-                pos2(
-                    side_rect.right() - 10.0 - live_w,
-                    side_rect.top() + (SIDEBAR_HEADER_H - live_h) / 2.0,
-                ),
-                vec2(live_w, live_h),
-            );
-            painter.rect_filled(live_rect, corner(R_SM), p.surface_2);
-            painter.rect_stroke(live_rect, corner(R_SM), stroke(1.0, p.line), StrokeKind::Inside);
-            painter.circle_filled(pos2(live_rect.left() + 6.0 + 3.0, live_rect.center().y), 3.0, p.success);
-            txt(
-                &painter,
-                live_rect.left() + 6.0 + 6.0 + 5.0,
-                live_rect.center().y,
-                "LIVE",
-                live_font,
-                p.success,
-            );
-            // tabs: equal cells inside one rounded box
-            let tabs_top = side_rect.top() + SIDEBAR_HEADER_H;
-            let tabs_container = Rect::from_min_size(
-                pos2(side_rect.left() + 10.0, tabs_top),
-                vec2(side_rect.width() - 20.0, SIDEBAR_TABS_H),
-            );
-            painter.rect_filled(tabs_container, corner(R_MD), p.bg);
-            let inner_left = tabs_container.left() + 3.0;
-            let inner_w = tabs_container.width() - 6.0;
-            let tab_w = (inner_w - SIDEBAR_TABS_GAP) / 2.0;
-            for (i, label) in ["Stocks", "Crypto"].iter().enumerate() {
-                let tr = Rect::from_min_size(
-                    pos2(
-                        inner_left + i as f32 * (tab_w + SIDEBAR_TABS_GAP),
-                        tabs_container.top() + 3.0,
-                    ),
-                    vec2(tab_w, 22.0),
-                );
-                let tresp = ui.interact(tr, ui.scope_id().with(("tab", *label)), Sense::click());
-                if tresp.clicked() {
-                    self.sidebar_tab = i;
-                }
-                if self.sidebar_tab == i {
-                    painter.rect_filled(tr, corner(R_SM), p.surface_3);
-                    painter.rect_stroke(tr, corner(R_SM), stroke(1.0, p.line), StrokeKind::Inside);
-                }
-                let font = if self.sidebar_tab == i {
-                    theme::f_text_semibold(12.0)
-                } else {
-                    theme::f_text(12.0)
-                };
-                txt(
-                    &painter,
-                    tr.center().x,
-                    tr.center().y,
-                    *label,
-                    font,
-                    if self.sidebar_tab == i { p.text } else { p.muted },
-                );
-            }
-            // rows
-            let mut y = tabs_top + SIDEBAR_TABS_H + 6.0 + 4.0;
-            let rows: Vec<(String, String, String, f64, f64)> = if self.sidebar_tab == 0 {
-                self.top_movers
-                    .iter()
-                    .take(8)
-                    .enumerate()
-                    .map(|(i, (s, name, price, pct))| (format!("{}", i + 1), s.clone(), name.clone(), *price, *pct))
-                    .collect()
-            } else {
-                self.top_crypto
-                    .iter()
-                    .take(8)
-                    .enumerate()
-                    .map(|(i, (s, name, price, pct))| (format!("{}", i + 1), s.clone(), name.clone(), *price, *pct))
-                    .collect()
-            };
-            for (rank, sym, name, price, pct) in &rows {
-                if y + 40.0 > side_rect.bottom() - 24.0 {
-                    break;
-                }
-                let row = Rect::from_min_size(pos2(side_rect.left(), y), vec2(side_rect.width(), 40.0));
-                let resp = ui.interact(row, ui.scope_id().with(("mover", sym.clone())), Sense::click());
-                if resp.clicked() {
-                    if !self.entries.iter().any(|e| e.symbol == *sym) {
-                        self.entries.push(crate::app::Entry {
-                            symbol: sym.clone(),
-                            name: sym.clone(),
-                            quote: None,
-                            error: None,
-                            last_ok: None,
-                            last_ok_unix: None,
-                            feed: None,
-                        });
-                        self.need_fetch = true;
-                        self.ensure_stream();
-                    }
-                    if let Some(i) = self.entries.iter().position(|e| e.symbol == *sym) {
-                        self.selected = Some(i);
-                        self.toggle_detail(i);
-                    }
-                }
-                // hairline
-                painter.line_segment(
-                    [
-                        pos2(side_rect.left() + 6.0, y - 1.0),
-                        pos2(side_rect.right() - 6.0, y - 1.0),
-                    ],
-                    stroke(1.0, p.line),
-                );
-                txt_r(
-                    &painter,
-                    side_rect.left() + 6.0 + SIDEBAR_ROW_RANK_W,
-                    y + 4.0,
-                    rank,
-                    theme::f_mono(11.0),
-                    p.muted,
-                );
-                txt(
-                    &painter,
-                    side_rect.left() + SIDEBAR_ROW_SYM_X,
-                    y + 4.0,
-                    sym,
-                    theme::f_text_semibold(13.0),
-                    p.text,
-                );
-                if name != sym {
-                    let disp_name = truncate(ui, name, theme::f_text(11.0), 92.0);
-                    txt(
-                        &painter,
-                        side_rect.left() + SIDEBAR_ROW_SYM_X,
-                        y + 20.0,
-                        disp_name,
-                        theme::f_text(11.0),
-                        p.muted,
-                    );
-                }
-                let pct_color = if *pct >= 0.0 { p.success } else { p.danger };
-                txt_r(
-                    &painter,
-                    side_rect.right() - 12.0,
-                    y + 4.0,
-                    format!("{:.2}", price),
-                    theme::f_mono(12.0),
-                    p.text,
-                );
-                txt_r(
-                    &painter,
-                    side_rect.right() - 12.0,
-                    y + 20.0,
-                    format!("{:+.2}%", pct),
-                    theme::f_mono(12.0),
-                    pct_color,
-                );
-                if resp.hovered() {
-                    txt(
-                        &painter,
-                        side_rect.right() - 24.0,
-                        y + 18.0,
-                        "+",
-                        theme::f_text(10.0),
-                        p.muted,
-                    );
-                }
-                y += 40.0;
-            }
-            // footer
-            let source = if self.sidebar_tab == 0 {
-                "Sample data"
-            } else {
-                "Sample data"
-            };
-            let updated = self
-                .movers_age
-                .map(|_| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
-                .unwrap_or_else(|| "Updated --:--:--".to_string());
-            txt(
-                &painter,
-                side_rect.left() + 12.0,
-                side_rect.bottom() - 13.0,
-                updated,
-                theme::f_text(11.0),
-                p.muted,
-            );
-            txt_r(
-                &painter,
-                side_rect.right() - 12.0,
-                side_rect.bottom() - 13.0,
-                source,
-                theme::f_text(11.0),
-                p.muted,
-            );
-            self.register_passive("sidebar", side_rect);
-        } else {
-            // collapsed: show handle to reopen
-            let handle_rect = Rect::from_min_size(pos2(full.left(), bar.top()), vec2(4.0, bar.height()));
-            self.sidebar_rect = Some(handle_rect);
-            let hr = ui.interact(handle_rect, ui.scope_id().with("sidebar-handle"), Sense::click());
-            if hr.clicked() {
-                self.sidebar_open = true;
-                self.cfg.sidebar_open = true;
-                self.save();
-            }
-            painter.rect_filled(handle_rect, 0.0, p.surface_2);
+        // Gainers toggle on bar 1.
+        let gain_toggle_rect = Rect::from_min_size(
+            pos2(base + 9.0 + 14.0 + 4.0 + 18.0 + 4.0, bar.top() + (row_h - 18.0) / 2.0),
+            vec2(18.0, 18.0),
+        );
+        let gain_toggle = ui.interact(gain_toggle_rect, ui.scope_id().with("bar-gain-toggle"), Sense::click());
+        if gain_toggle.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-
+        let gain_colour = if self.gainers_open { p.success } else { p.muted };
+        painter.rect_stroke(
+            gain_toggle_rect,
+            corner(3.0),
+            stroke(1.2, gain_colour),
+            StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                pos2(gain_toggle_rect.left() + 2.0, gain_toggle_rect.center().y),
+                pos2(gain_toggle_rect.right() - 2.0, gain_toggle_rect.center().y),
+            ],
+            stroke(1.2, gain_colour),
+        );
+        // emphasise the lower half
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(gain_toggle_rect.left() + 1.0, gain_toggle_rect.center().y + 1.0),
+                pos2(gain_toggle_rect.right() - 1.0, gain_toggle_rect.bottom() - 1.0),
+            ),
+            corner(2.0),
+            gain_colour,
+        );
+        if gain_toggle.clicked() {
+            child_click = true;
+            self.gainers_open = !self.gainers_open;
+            self.cfg.sidebar_open = self.gainers_open;
+            self.save();
+        }
+        // Blocks, clipped to the strip: nothing reaches the clock.
         self.block_rects.clear();
         let mut detail_pick: Option<usize> = None;
         let strip_clip = Rect::from_min_size(
@@ -994,6 +779,215 @@ impl App {
             }
             self.block_rects.push(block);
         }
+        // ---- second bar (gainers) ----
+        if self.gainers_open {
+            let gain_data: Vec<(String, String, f64, f64)> = if self.gainers_tab == 0 {
+                self.top_movers.clone()
+            } else {
+                self.top_crypto.clone()
+            };
+            let mut gain_pieces: Vec<BlockPiece> = Vec::new();
+            for (rank, (sym, _name, price, pct)) in gain_data.iter().take(12).enumerate() {
+                let symbol = sym.clone();
+                let price_s = format!("{:.2}", price);
+                let pct_s = format!("{:+.2}%", pct);
+                let colour = if *pct >= 0.0 { p.success } else { p.danger };
+                let sym_w = Self::text_width(ui, &symbol, theme::f_text_semibold(13.0));
+                let price_w = Self::text_width(
+                    ui,
+                    &price_s,
+                    FontId::new(13.0, egui::FontFamily::Name(theme::FONT_MONO_MEDIUM.into())),
+                );
+                let pct_font = theme::f_mono(12.0);
+                let pct_w = Self::text_width(ui, &pct_s, pct_font.clone()).max(Self::text_width(
+                    ui,
+                    "+00.00%",
+                    pct_font.clone(),
+                ));
+                let spark_w = 0.0;
+                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_w;
+                gain_pieces.push(BlockPiece {
+                    symbol,
+                    price: price_s,
+                    pct: pct_s,
+                    after: None,
+                    colour,
+                    has_quote: true,
+                    stale: false,
+                    candles: Vec::new(),
+                    width,
+                    freshness: "fresh",
+                    rank: Some(rank + 1),
+                });
+            }
+            // fetch candles not yet (Step 4); sparkline omitted for now
+            let gain_widths: Vec<f32> = gain_pieces.iter().map(|piece| piece.width).collect();
+            let bar2_layout_rect =
+                Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), crate::strip::ROW_H));
+            let strip2 = crate::strip::layout(
+                self.cfg.width_mode,
+                bar2_layout_rect,
+                strip_left,
+                &gain_widths,
+                clock_w,
+                self.gain_strip.scroll,
+            );
+            let bar2_rect =
+                Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), crate::strip::ROW_H));
+            self.bar2_rect = Some(bar2_rect);
+            let bar2_painter = ui.painter();
+            bar2_painter.rect_filled(bar2_rect, 0.0, p.bg);
+            // GAINERS tag on the left (edge-l)
+            let tag_x = full.left() + 12.0;
+            bar2_painter.circle_filled(pos2(tag_x + 3.0, bar2_rect.center().y), 3.0, p.success);
+            txt(
+                &bar2_painter,
+                tag_x + 12.0,
+                bar2_rect.center().y,
+                "GAINERS",
+                theme::f_text_semibold(10.5),
+                p.text,
+            );
+            let strip2_clip = Rect::from_min_size(
+                pos2(strip2.area.left(), bar2_rect.top()),
+                vec2(strip2.area.width(), crate::strip::ROW_H),
+            );
+            let strip2_painter = bar2_painter.with_clip_rect(strip2_clip);
+            for (index, block) in strip2.blocks.clone() {
+                let piece = &gain_pieces[index];
+                let cy = block.center().y;
+                let resp = ui.interact(block, ui.scope_id().with(("gainer", index)), Sense::click_and_drag());
+                if resp.clicked() {
+                    child_click = true;
+                    let sym = piece.symbol.clone();
+                    if !self.entries.iter().any(|e| e.symbol == sym) {
+                        self.entries.push(crate::app::Entry {
+                            symbol: sym.clone(),
+                            name: sym.clone(),
+                            quote: None,
+                            error: None,
+                            last_ok: None,
+                            last_ok_unix: None,
+                            feed: None,
+                        });
+                        self.need_fetch = true;
+                        self.ensure_stream();
+                    }
+                    if let Some(i) = self.entries.iter().position(|e| e.symbol == sym) {
+                        self.selected = Some(i);
+                        self.toggle_detail(i);
+                    }
+                }
+                let rank_font = theme::f_mono(10.0);
+                let rank_text = piece.rank.map(|r| r.to_string()).unwrap_or_default();
+                txt_r(
+                    &strip2_painter,
+                    block.left() + 14.0,
+                    cy + 0.5,
+                    rank_text,
+                    rank_font,
+                    p.faint,
+                );
+                let sym_font = theme::f_text_semibold(13.0);
+                let price_font = FontId::new(13.0, egui::FontFamily::Name(theme::FONT_MONO_MEDIUM.into()));
+                let pct_font = theme::f_mono(12.0);
+                let mut tx = block.left() + 14.0 + gap;
+                let sym_w = Self::text_width(ui, &piece.symbol, sym_font.clone());
+                txt(&strip2_painter, tx, cy + 0.5, &piece.symbol, sym_font, p.text);
+                tx += sym_w + gap;
+                let price_w = Self::text_width(ui, &piece.price, price_font.clone());
+                txt(&strip2_painter, tx, cy + 0.5, &piece.price, price_font, piece.colour);
+                tx += price_w + gap;
+                let pct_w = Self::text_width(ui, &piece.pct, pct_font.clone());
+                txt(&strip2_painter, tx, cy + 0.5, &piece.pct, pct_font, piece.colour);
+            }
+            // right cluster for bar2
+            let seg_rect = Rect::from_min_size(
+                pos2(bar2_rect.right() - 272.0 + 10.0, bar2_rect.top() + 4.0),
+                vec2(108.0, 22.0),
+            );
+            // Stocks/Crypto switch
+            let seg_bg = Rect::from_min_size(seg_rect.min, seg_rect.size());
+            bar2_painter.rect_filled(seg_bg, corner(8.0), p.surface);
+            bar2_painter.rect_stroke(seg_bg, corner(8.0), stroke(1.0, p.line), StrokeKind::Inside);
+            let labels = ["Stocks", "Crypto"];
+            let cell_w = seg_bg.width() / 2.0;
+            for (i, label) in labels.iter().enumerate() {
+                let cell = Rect::from_min_size(
+                    pos2(seg_bg.left() + cell_w * i as f32, seg_bg.top()),
+                    vec2(cell_w, seg_bg.height()),
+                );
+                let btn = ui.interact(cell, ui.scope_id().with(("gainer-tab", *label)), Sense::click());
+                if btn.clicked() {
+                    self.gainers_tab = i;
+                    self.gain_strip.scroll = 0.0;
+                    self.gain_strip.velocity = 0.0;
+                    self.save();
+                }
+                if self.gainers_tab == i {
+                    bar2_painter.rect_filled(cell.shrink(2.0), corner(6.0), p.surface_3);
+                }
+                txt(
+                    &bar2_painter,
+                    cell.center().x,
+                    cell.center().y,
+                    *label,
+                    theme::f_text_semibold(11.0),
+                    if self.gainers_tab == i { p.text } else { p.muted },
+                );
+            }
+            // Updated time
+            let upd_text = self
+                .movers_age
+                .map(|_| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
+                .unwrap_or_else(|| "Updated --:--:--".to_string());
+            let upd_colour = if self.movers_age.map(|a| a.elapsed().as_secs() > 300).unwrap_or(false) {
+                p.danger
+            } else {
+                p.muted
+            };
+            txt_r(
+                &bar2_painter,
+                bar2_rect.right() - 40.0,
+                bar2_rect.center().y,
+                upd_text,
+                theme::f_mono(12.0),
+                upd_colour,
+            );
+            // hide arrow
+            let arrow_rect = Rect::from_min_size(
+                pos2(bar2_rect.right() - 28.0, bar2_rect.center().y - 8.0),
+                vec2(16.0, 16.0),
+            );
+            let arrow = ui.interact(arrow_rect, ui.scope_id().with("gainer-hide"), Sense::click());
+            if arrow.clicked() {
+                child_click = true;
+                self.gainers_open = false;
+                self.cfg.sidebar_open = false;
+                self.save();
+            }
+            if arrow.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            // draw up arrow
+            bar2_painter.line_segment(
+                [
+                    pos2(arrow_rect.center().x - 4.0, arrow_rect.center().y + 2.0),
+                    pos2(arrow_rect.center().x, arrow_rect.center().y - 3.0),
+                ],
+                stroke(1.5, p.muted),
+            );
+            bar2_painter.line_segment(
+                [
+                    pos2(arrow_rect.center().x, arrow_rect.center().y - 3.0),
+                    pos2(arrow_rect.center().x + 4.0, arrow_rect.center().y + 2.0),
+                ],
+                stroke(1.5, p.muted),
+            );
+        } else {
+            self.bar2_rect = None;
+        }
+
         // Right-click context menu for a block.
         if let Some(menu_index) = self.context_menu {
             let anchor = self.block_rects.get(menu_index).copied().unwrap_or(bar);
@@ -1192,20 +1186,15 @@ impl App {
         let slide = (1.0 - eased) * 12.0;
         let p = self.palette.faded(eased);
         let full = ui.max_rect();
-        let sidebar_offset = if self.sidebar_open {
-            self.sidebar_width + 8.0
-        } else {
-            0.0
-        };
-        let bar = Rect::from_min_size(
-            pos2(full.min.x + sidebar_offset, full.min.y),
-            vec2(full.width() - sidebar_offset, self.bar_height()),
-        );
+        let bar = Rect::from_min_size(pos2(full.min.x, full.min.y), vec2(full.width(), self.bar_height()));
         self.bar_rect = bar;
         // A narrow window gets a narrow panel, never one cut at the right edge.
         let panel_w = self.panel_w.min(full.width() - PANEL_X * 2.0).max(240.0);
         let panel = Rect::from_min_size(
-            pos2(bar.left() + PANEL_X, bar.bottom() + PANEL_GAP - slide),
+            pos2(
+                bar.left() + PANEL_X,
+                full.min.y + self.stack_height() + PANEL_GAP - slide,
+            ),
             vec2(panel_w, height),
         );
         self.panel_rect = if self.panel_open { Some(panel) } else { None };

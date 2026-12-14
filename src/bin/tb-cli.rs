@@ -505,10 +505,8 @@ fn render_shot(
         h
     } else if panel {
         app.bar_height() + PANEL_GAP + app.panel_height() + 10.0
-    } else if app.sidebar_open {
-        app.bar_height() + tickerbar::ui::SIDEBAR_H
     } else {
-        app.bar_height()
+        app.stack_height()
     };
     match shot::render_png(&mut app, std::path::Path::new(path), canvas, height, scale) {
         Ok(()) => {

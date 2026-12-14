@@ -17,8 +17,6 @@ use std::time::{Duration, Instant};
 
 /// Height of the bar strip, in points.
 pub const BAR_H: f32 = 30.0;
-/// Height of the open sidebar, in points.
-pub const SIDEBAR_H: f32 = crate::ui::SIDEBAR_H;
 pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
@@ -337,8 +335,10 @@ pub struct App {
     pub bar_width: f32,
     /// One row, or two when the Full strip wraps.
     pub bar_rows: usize,
-    /// How far the Fit strip has scrolled, in points.
-    pub strip_scroll: f32,
+    /// Scroll state for the top (watchlist) bar.
+    pub watch_strip: crate::strip::StripState,
+    /// Scroll state for the gainers bar.
+    pub gain_strip: crate::strip::StripState,
     /// Screen rects of the stock blocks, filled while the bar is drawn.
     pub block_rects: Vec<egui::Rect>,
     pub requested_size: Vec2,
@@ -349,18 +349,14 @@ pub struct App {
     pub selected: Option<usize>,
     pub context_menu: Option<usize>,
     pub context_menu_rect: Option<egui::Rect>,
-    pub sidebar_open: bool,
-    pub sidebar_width: f32,
+    pub gainers_open: bool,
+    pub gainers_tab: usize,
     pub top_movers: Vec<(String, String, f64, f64)>,
-    pub top_losers: Vec<(String, String, f64, f64)>,
     pub top_crypto: Vec<(String, String, f64, f64)>,
-    pub sidebar_tab: usize,
     pub crypto_age: Option<std::time::Instant>,
     pub crypto_last_fetch: f64,
     pub movers_age: Option<std::time::Instant>,
     pub movers_last_fetch: f64,
-    pub sidebar_scroll: f32,
-    pub sidebar_rect: Option<egui::Rect>,
     #[cfg(windows)]
     pub hwnd: Option<usize>,
     pub movers_rx:
@@ -485,8 +481,8 @@ impl App {
         let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
         let pin_on_top = cfg.pin_on_top;
-        let sidebar_open = cfg.sidebar_open;
-        let sidebar_width = cfg.sidebar_width;
+        let gainers_open = cfg.sidebar_open;
+        let gainers_tab = 0;
         if cfg.fields.is_empty() {
             cfg.fields = crate::config::default_fields();
         }
@@ -560,7 +556,8 @@ impl App {
             need_fetch: true,
             bar_width: 640.0,
             bar_rows: 1,
-            strip_scroll: 0.0,
+            watch_strip: crate::strip::StripState::default(),
+            gain_strip: crate::strip::StripState::default(),
             block_rects: Vec::new(),
             requested_size: Vec2::new(0.0, BAR_H),
             headless: false,
@@ -569,18 +566,14 @@ impl App {
             selected: None,
             context_menu: None,
             context_menu_rect: None,
-            sidebar_open,
-            sidebar_width,
+            gainers_open,
+            gainers_tab,
             top_movers: Vec::new(),
-            top_losers: Vec::new(),
             top_crypto: Vec::new(),
-            sidebar_tab: 0,
             crypto_age: None,
             crypto_last_fetch: 0.0,
             movers_age: None,
             movers_last_fetch: 0.0,
-            sidebar_scroll: 0.0,
-            sidebar_rect: None,
             #[cfg(windows)]
             hwnd: None,
             movers_rx: None,
@@ -1783,7 +1776,7 @@ impl App {
     /// Pure hit test: does this point land on an interactive control?
     pub fn hit_test(&self, point: egui::Pos2) -> Hit {
         // Panel and detail card are interactive as a whole.
-        if let Some(r) = self.sidebar_rect {
+        if let Some(r) = self.bar2_rect {
             if r.contains(point) {
                 return Hit::Interactive;
             }
@@ -1990,9 +1983,8 @@ impl App {
         if let Some(rx) = &self.movers_rx
             && let Ok((stock_items, crypto_items)) = rx.try_recv()
         {
-            let (g, l) = split_movers(&stock_items);
+            let (g, _) = split_movers(&stock_items);
             self.top_movers = g;
-            self.top_losers = l;
             self.top_crypto = crypto_items;
             self.movers_age = Some(std::time::Instant::now());
             self.crypto_age = Some(std::time::Instant::now());
@@ -2014,9 +2006,6 @@ impl App {
             lines.push("---movers---".to_string());
             for (sym, _name, price, pct) in &self.top_movers {
                 lines.push(format!("GAINER {} {:.2} {:+.2}%", sym, price, pct));
-            }
-            for (sym, _name, price, pct) in &self.top_losers {
-                lines.push(format!("LOSER {} {:.2} {:+.2}%", sym, price, pct));
             }
             if let Some(dir) = crate::config::dir() {
                 let _ = std::fs::write(dir.join("state.txt"), lines.join("\n"));
@@ -2052,7 +2041,11 @@ impl App {
 
     /// Height of the bar: one row, or two when the Full strip wrapped.
     pub fn bar_height(&self) -> f32 {
-        self.bar_rows.max(1) as f32 * crate::strip::ROW_H
+        crate::strip::ROW_H
+    }
+
+    pub fn stack_height(&self) -> f32 {
+        stack_height_for(self.gainers_open)
     }
 
     fn resize_window(&mut self, ctx: &Context) {
@@ -2067,29 +2060,22 @@ impl App {
             WidthMode::Full => monitor.x.max(320.0),
             WidthMode::Fit => fit_width,
         };
-        let sidebar_w = if self.sidebar_open { self.sidebar_width } else { 0.0 };
         let want_w = if self.panel_open {
             bar_w.max(PANEL_X * 2.0 + self.panel_w)
         } else {
             bar_w
         };
-        let sidebar_h: f32 = if self.sidebar_open { SIDEBAR_H } else { 0.0 };
-        // The window is the sidebar column plus the strip. When the sidebar is
-        // open the column runs the full monitor height; the strip sits at the
-        // top of the remaining width.
-        let bar_h = self.bar_height();
-        let want_h = if self.sidebar_open {
-            bar_h + sidebar_h
-        } else if self.panel_open {
-            bar_h + PANEL_GAP + self.panel_height()
+        let stack_h = self.stack_height();
+        let want_h = if self.panel_open {
+            stack_h + PANEL_GAP + self.panel_height()
         } else if self.detail.is_some() {
-            let mut h = bar_h + PANEL_GAP + self.detail_height();
+            let mut h = stack_h + PANEL_GAP + self.detail_height();
             if let Some(dr) = self.dropdown_rect {
                 h = h.max(dr.max.y + 8.0);
             }
             h
         } else {
-            let mut h = bar_h;
+            let mut h = stack_h;
             if let Some(dr) = self.dropdown_rect {
                 h = h.max(dr.max.y + 8.0);
             }
@@ -2356,4 +2342,9 @@ impl eframe::App for App {
             tray.remove();
         }
     }
+}
+
+/// Window height for the shown bars.
+pub fn stack_height_for(gainers_open: bool) -> f32 {
+    crate::strip::ROW_H * if gainers_open { 2.0 } else { 1.0 }
 }

@@ -16,18 +16,27 @@ fn panel_height_from_content() {
 
 #[test]
 fn bar_item_columns_match_mockup() {
-    assert_eq!(tickerbar::ui::BAR_ITEM_GAP, 8.0);
-    assert_eq!(tickerbar::ui::BAR_SPARK_W, 56.0);
+    assert_eq!(tickerbar::ui::BAR_ITEM_GAP, 7.0);
+    assert_eq!(tickerbar::ui::BAR_SPARK_W, 48.0);
     assert_eq!(tickerbar::ui::BAR_SPARK_H, 18.0);
 }
 
 #[test]
-fn sidebar_columns_match_mockup() {
-    assert_eq!(tickerbar::ui::SIDEBAR_W, 224.0);
-    assert_eq!(tickerbar::ui::SIDEBAR_HEADER_H, 44.0);
-    assert_eq!(tickerbar::ui::SIDEBAR_ROW_RANK_W, 14.0);
-    assert_eq!(tickerbar::ui::SIDEBAR_ROW_GAP, 8.0);
-    assert_eq!(tickerbar::ui::SIDEBAR_ROW_SYM_X, 34.0);
+fn two_strips_share_edges() {
+    use tickerbar::config::WidthMode;
+    use tickerbar::egui::{Rect, pos2, vec2};
+    let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, tickerbar::strip::ROW_H));
+    let widths: Vec<f32> = (0..8).map(|i| 90.0 + (i % 4) as f32 * 7.0).collect();
+    let a = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0);
+    let b = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0);
+    assert_eq!(a.area.left(), b.area.left());
+    assert_eq!(a.area.right(), b.area.right());
+}
+
+#[test]
+fn stack_height_matches_bar_count() {
+    assert_eq!(tickerbar::app::stack_height_for(false), 30.0);
+    assert_eq!(tickerbar::app::stack_height_for(true), 60.0);
 }
 
 #[test]
