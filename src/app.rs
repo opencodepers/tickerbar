@@ -322,7 +322,6 @@ pub struct App {
     /// Scroll state for the top (watchlist) bar.
     pub watch_strip: crate::strip::StripState,
     /// Scroll state for the gainers bar.
-    pub gain_strip: crate::strip::StripState,
     /// Screen rects of the stock blocks, filled while the bar is drawn.
     pub block_rects: Vec<egui::Rect>,
     pub requested_size: Vec2,
@@ -543,7 +542,6 @@ impl App {
             bar_width: 640.0,
             bar_rows: 1,
             watch_strip: crate::strip::StripState::default(),
-            gain_strip: crate::strip::StripState::default(),
             block_rects: Vec::new(),
             requested_size: Vec2::new(0.0, BAR_H),
             headless: false,
@@ -1986,24 +1984,14 @@ impl App {
                                         candles: Vec::new(),
                                     });
                                 }
-                                // Fetch candles for top 12 only.
+                                // Keep only positive gainers.
+                                items.retain(|m| m.change_pct > 0.0);
                                 items.sort_by(|a, b| {
                                     b.change_pct
                                         .partial_cmp(&a.change_pct)
                                         .unwrap_or(std::cmp::Ordering::Equal)
                                 });
-                                items.truncate(12);
-                                for m in &mut items {
-                                    if let Ok(q) = crate::yahoo::fetch_quote(&agent, &m.symbol, now_unix) {
-                                        if !q.name.is_empty() {
-                                            m.name = q.name.clone();
-                                        }
-                                        let closes: Vec<f32> = q.candles.iter().rev().take(20).rev().copied().collect();
-                                        if closes.len() >= 2 {
-                                            m.candles = closes;
-                                        }
-                                    }
-                                }
+                                items.truncate(10);
                                 items
                             }
                             Err(_) => Vec::new(),
@@ -2027,7 +2015,7 @@ impl App {
                                 price: q.price,
                                 change: q.price - q.previous_close,
                                 change_pct: q.change_pct(),
-                                candles: q.candles.iter().rev().take(20).rev().copied().collect(),
+                                candles: Vec::new(),
                             });
                         }
                     }
@@ -2059,25 +2047,17 @@ impl App {
                                     });
                                 }
                             }
+                            out.retain(|m| m.change_pct > 0.0);
                             out.sort_by(|a, b| {
                                 b.change_pct
                                     .partial_cmp(&a.change_pct)
                                     .unwrap_or(std::cmp::Ordering::Equal)
                             });
-                            out.truncate(12);
+                            out.truncate(10);
                             out
                         }
                         Err(_) => Vec::new(),
                     };
-                // Fetch candles for crypto top 12 too (best effort).
-                for m in &mut crypto_items {
-                    if let Ok(q) = crate::yahoo::fetch_quote(&agent, &m.symbol, now_unix) {
-                        let closes: Vec<f32> = q.candles.iter().rev().take(20).rev().copied().collect();
-                        if closes.len() >= 2 {
-                            m.candles = closes;
-                        }
-                    }
-                }
                 let _ = tab;
                 let ok = !stock_items.is_empty() || !crypto_items.is_empty();
                 let _ = tx.send(if ok {
@@ -2473,11 +2453,11 @@ pub fn stack_height_for(gainers_open: bool) -> f32 {
 
 /// Rank movers highest percent first, drop zero-price rows, keep 12.
 pub fn rank_movers(movers: &mut Vec<crate::model::Mover>) {
-    movers.retain(|m| m.price > 0.0);
+    movers.retain(|m| m.price > 0.0 && m.change_pct > 0.0);
     movers.sort_by(|a, b| {
         b.change_pct
             .partial_cmp(&a.change_pct)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    movers.truncate(12);
+    movers.truncate(10);
 }

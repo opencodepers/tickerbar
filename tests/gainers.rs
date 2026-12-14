@@ -11,7 +11,7 @@ fn parse_binance_tickers_from_saved_response() {
 }
 
 #[test]
-fn ranking_drops_zero_price_and_caps_at_twelve() {
+fn ranking_drops_zero_price_and_caps_at_ten() {
     let mut movers: Vec<Mover> = (0..15)
         .map(|i| Mover {
             symbol: format!("S{i}"),
@@ -24,7 +24,7 @@ fn ranking_drops_zero_price_and_caps_at_twelve() {
         .collect();
     movers[13].change_pct = movers[12].change_pct;
     tickerbar::app::rank_movers(&mut movers);
-    assert_eq!(movers.len(), 12);
+    assert_eq!(movers.len(), 10);
     assert!(movers.iter().all(|m| m.price > 0.0));
     for w in movers.windows(2) {
         assert!(w[0].change_pct >= w[1].change_pct);

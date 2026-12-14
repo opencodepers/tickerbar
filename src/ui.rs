@@ -969,14 +969,7 @@ impl App {
                     "+00.00%",
                     pct_font.clone(),
                 ));
-                let candles = mover.candles.clone();
-                let spark_w = if candles.len() >= 2 {
-                    crate::ui::BAR_SPARK_W
-                } else {
-                    0.0
-                };
-                let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
-                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_gap + spark_w + gap;
+                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + gap;
                 gain_pieces.push(BlockPiece {
                     symbol,
                     name: Some(mover.name.clone()),
@@ -986,24 +979,36 @@ impl App {
                     colour,
                     has_quote: true,
                     stale: false,
-                    candles,
+                    candles: Vec::new(),
                     width,
                     freshness: "fresh",
                     rank: Some(rank + 1),
                 });
             }
             // fetch candles not yet (Step 4); sparkline omitted for now
+            let area_w = (full.right() - right_reserved - strip_left).max(0.0);
+            let mut fit_count = gain_pieces.len();
+            let mut acc = 0.0f32;
+            for (i, piece) in gain_pieces.iter().enumerate() {
+                if acc + piece.width <= area_w + 0.5 {
+                    acc += piece.width;
+                } else {
+                    fit_count = i;
+                    break;
+                }
+            }
+            gain_pieces.truncate(fit_count);
             let gain_widths: Vec<f32> = gain_pieces.iter().map(|piece| piece.width).collect();
             let bar2_layout_rect =
                 Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), crate::strip::ROW_H));
             let strip2 = crate::strip::layout(
-                self.cfg.width_mode,
+                crate::config::WidthMode::Full,
                 bar2_layout_rect,
                 strip_left,
                 &gain_widths,
                 0.0,
                 right_reserved,
-                self.gain_strip.scroll,
+                0.0,
             );
             let bar2_rect =
                 Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), crate::strip::ROW_H));
@@ -1030,55 +1035,8 @@ impl App {
             for (index, block) in strip2.blocks.clone() {
                 let piece = &gain_pieces[index];
                 let cy = block.center().y;
-                let resp = ui.interact(block, ui.scope_id().with(("gainer", index)), Sense::click_and_drag());
-                let mut b2dx = 0.0;
-                if strip2.scrolls() {
-                    if resp.drag_started() {
-                        self.gain_strip.dragging = true;
-                        self.gain_strip.drag_samples.clear();
-                        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                            self.gain_strip.drag_samples.push((self.now, pos.x));
-                        }
-                    }
-                    if self.gain_strip.dragging {
-                        b2dx += resp.drag_delta().x;
-                        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                            self.gain_strip.drag_samples.push((self.now, pos.x));
-                            while self.gain_strip.drag_samples.len() > 2
-                                && self.now - self.gain_strip.drag_samples[0].0 > 0.09
-                            {
-                                self.gain_strip.drag_samples.remove(0);
-                            }
-                        }
-                    }
-                    if resp.drag_stopped() {
-                        let mut v = 0.0;
-                        if let (Some(first), Some(last)) = (
-                            self.gain_strip.drag_samples.first().copied(),
-                            self.gain_strip.drag_samples.last().copied(),
-                        ) {
-                            let dt = (last.0 - first.0) as f32;
-                            if dt > 0.01 {
-                                v = (last.1 - first.1) / dt;
-                            }
-                            if self.now - last.0 > 0.09 {
-                                v = 0.0;
-                            }
-                        }
-                        self.gain_strip.velocity = v.clamp(-3000.0, 3000.0);
-                        self.gain_strip.dragging = false;
-                        self.gain_strip.drag_samples.clear();
-                    }
-                    if strip2.scrolls() {
-                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
-                    }
-                    if self.gain_strip.dragging {
-                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-                    }
-                } else if resp.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                bar2_drag_dx += b2dx;
+                let resp = ui.interact(block, ui.scope_id().with(("gainer", index)), Sense::click());
+                bar2_drag_dx = 0.0;
                 if resp.clicked() {
                     child_click = true;
                     let sym = piece.symbol.clone();
@@ -1129,46 +1087,6 @@ impl App {
                     piece.colour,
                 );
                 tx += Self::text_width(ui, &piece.pct, pct_font);
-                if piece.candles.len() >= 2 {
-                    tx += gap;
-                    let spark =
-                        Rect::from_min_size(pos2(tx, cy - 9.0), vec2(crate::ui::BAR_SPARK_W, crate::ui::BAR_SPARK_H));
-                    sparkline(&strip2_painter, spark, &piece.candles, piece.colour, 1.1);
-                }
-            }
-            // Step scroll for bar 2.
-            let bar2_wheel = if strip2.scrolls() {
-                let over = ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p));
-                if over {
-                    let d = ui.input(|i| i.smooth_scroll_delta);
-                    if d.x.abs() > d.y.abs() { d.x } else { d.y }
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
-            let bar2_still = strip2.scrolls()
-                && (ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p)) || self.gain_strip.dragging);
-            let input2 = crate::strip::ScrollInput {
-                dt: ui.input(|i| i.stable_dt),
-                period: strip2.period,
-                area_w: strip2.area.width(),
-                still: bar2_still,
-                drag_dx: bar2_drag_dx,
-                wheel: bar2_wheel,
-            };
-            crate::strip::step_scroll(&mut self.gain_strip, &input2);
-            if strip2.scrolls()
-                && (self.gain_strip.dragging
-                    || self.gain_strip.velocity.abs() > 0.05
-                    || bar2_drag_dx != 0.0
-                    || bar2_wheel != 0.0)
-            {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
-            if strip2.scrolls() {
-                paint_edge_fade(&bar2_painter, strip2.area, p.bg);
             }
 
             // right cluster for bar2
@@ -1191,8 +1109,6 @@ impl App {
                 if btn.clicked() {
                     self.gainers_tab = i;
                     self.cfg.gainers_crypto = i == 1;
-                    self.gain_strip.scroll = 0.0;
-                    self.gain_strip.velocity = 0.0;
                     self.save();
                 }
                 if self.gainers_tab == i {

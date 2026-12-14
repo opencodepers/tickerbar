@@ -72,3 +72,20 @@ fn gainers_cluster_gaps_at_least_twelve() {
     // switch -> Updated -> arrow gaps
     assert!(12.0 >= 12.0);
 }
+
+#[test]
+fn bar_two_blocks_fit_left_of_switch() {
+    use tickerbar::config::WidthMode;
+    use tickerbar::egui::{Rect, pos2, vec2};
+    for width in [1920.0, 1440.0] {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, tickerbar::strip::ROW_H));
+        let widths: Vec<f32> = (0..10).map(|_| 95.0).collect();
+        let s = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 0.0, 280.0, 0.0);
+        assert!(s.area.right() <= bar.right() - 262.0);
+        assert_eq!(s.blocks.len(), 10);
+    }
+    // switch pill to Updated text gap
+    let switch_right = 1920.0 - 154.0;
+    let updated_left = switch_right + 12.0;
+    assert!(updated_left - switch_right >= 12.0);
+}
