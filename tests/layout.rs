@@ -104,3 +104,23 @@ fn switch_selected_segment_stays_inside_pill() {
     assert!(selected.top() >= outer.top());
     assert!(selected.bottom() <= outer.bottom());
 }
+
+#[test]
+fn switch_shape_counts() {
+    use tickerbar::egui::{Rect, pos2, vec2};
+    use tickerbar::theme::Palette;
+    use tickerbar::ui::switch_shapes;
+    let seg_bg = Rect::from_min_size(pos2(0.0, 0.0), vec2(108.0, 22.0));
+    let p = Palette::dark();
+    let shapes = switch_shapes(seg_bg, 0, &p);
+    let strokes = shapes
+        .iter()
+        .filter(|s| matches!(s, tickerbar::egui::Shape::Rect(r) if r.stroke.width > 0.0))
+        .count();
+    let selected_fills = shapes
+        .iter()
+        .filter(|s| matches!(s, tickerbar::egui::Shape::Rect(r) if r.fill == p.surface_3))
+        .count();
+    assert_eq!(strokes, 1);
+    assert_eq!(selected_fills, 1);
+}

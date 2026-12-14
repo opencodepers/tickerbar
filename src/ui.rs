@@ -190,6 +190,30 @@ fn stroke(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
 
+pub fn switch_shapes(seg_bg: Rect, selected: usize, p: &crate::theme::Palette) -> Vec<egui::Shape> {
+    let mut shapes = Vec::new();
+    shapes.push(egui::Shape::Rect(egui::epaint::RectShape::filled(seg_bg, corner(8.0), p.bg)));
+    shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(
+        seg_bg,
+        corner(8.0),
+        p.surface,
+        stroke(1.0, p.line),
+        StrokeKind::Inside,
+    )));
+    let cell_w = seg_bg.width() / 2.0;
+    let labels = ["Stocks", "Crypto"];
+    for (i, _) in labels.iter().enumerate() {
+        if selected == i {
+            let cell = Rect::from_min_size(
+                egui::pos2(seg_bg.left() + cell_w * i as f32, seg_bg.top()),
+                egui::vec2(cell_w, seg_bg.height()),
+            );
+            shapes.push(egui::Shape::rect_filled(cell.shrink(2.0), corner(6.0), p.surface_3));
+        }
+    }
+    shapes
+}
+
 impl App {
     /// A larger card for one stock: the sparkline, day range, open, volume and
     /// previous close. Opened by clicking a block, closed by Esc or another click.
@@ -1102,9 +1126,10 @@ impl App {
             );
             // Stocks/Crypto switch
             let seg_bg = Rect::from_min_size(seg_rect.min, seg_rect.size());
-            bar2_painter.rect_filled(seg_bg, 0.0, p.bg);
-            bar2_painter.rect_filled(seg_bg, corner(8.0), p.surface);
-            bar2_painter.rect_stroke(seg_bg, corner(8.0), stroke(1.0, p.line), StrokeKind::Inside);
+            let shapes = switch_shapes(seg_bg, self.gainers_tab, &p);
+            for shape in shapes {
+                bar2_painter.add(shape);
+            }
             let labels = ["Stocks", "Crypto"];
             let cell_w = seg_bg.width() / 2.0;
             for (i, label) in labels.iter().enumerate() {
@@ -1117,9 +1142,6 @@ impl App {
                     self.gainers_tab = i;
                     self.cfg.gainers_crypto = i == 1;
                     self.save();
-                }
-                if self.gainers_tab == i {
-                    bar2_painter.rect_filled(cell.shrink(2.0), corner(6.0), p.surface_3);
                 }
                 txt(
                     &bar2_painter,
