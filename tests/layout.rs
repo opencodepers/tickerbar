@@ -27,8 +27,8 @@ fn two_strips_share_edges() {
     use tickerbar::egui::{Rect, pos2, vec2};
     let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, tickerbar::strip::ROW_H));
     let widths: Vec<f32> = (0..8).map(|i| 90.0 + (i % 4) as f32 * 7.0).collect();
-    let a = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0);
-    let b = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0);
+    let a = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0, 0.0);
+    let b = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 0.0, 0.0);
     assert_eq!(a.area.left(), b.area.left());
     assert_eq!(a.area.right(), b.area.right());
 }
@@ -46,4 +46,14 @@ fn header_row_height_from_ascent() {
     // 150% scale.
     let h2 = tickerbar::ui::header_row_height(15.0, 12.0);
     assert!(h2 >= 15.0 + 12.0);
+}
+
+#[test]
+fn strip_reserves_right_cluster() {
+    use tickerbar::config::WidthMode;
+    use tickerbar::egui::{Rect, pos2, vec2};
+    let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, tickerbar::strip::ROW_H));
+    let widths: Vec<f32> = vec![100.0];
+    let s = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 280.0, 0.0);
+    assert!(s.area.right() <= bar.right() - 280.0);
 }

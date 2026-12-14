@@ -78,7 +78,15 @@ impl Strip {
 
 /// Lay the strip out. `widths` is one width per entry, in bar order. Only the
 /// bar's left, right and top matter: the height follows from the rows.
-pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock_w: f32, scroll: f32) -> Strip {
+pub fn layout(
+    mode: WidthMode,
+    bar: Rect,
+    strip_left: f32,
+    widths: &[f32],
+    clock_w: f32,
+    right_reserved: f32,
+    scroll: f32,
+) -> Strip {
     let clock_right = bar.right() - RIGHT_W;
     let clock_x = (clock_right - CLOCK_PAD - clock_w)
         .max(strip_left + MIN_STRIP)
@@ -92,7 +100,10 @@ pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock
     let refresh_x = (clock_x - CLOCK_PAD - 18.0).max(bar.left() + 12.0);
     let refresh = Rect::from_min_size(pos2(refresh_x, bar.top() + 6.0), vec2(18.0, 18.0));
     let divider_x = (refresh_x - CLOCK_PAD).round();
-    let strip_right = (divider_x - DIVIDER_PAD).max(strip_left);
+    let strip_right = (bar.right() - right_reserved)
+        .max(strip_left)
+        .min(divider_x - DIVIDER_PAD)
+        .max(strip_left);
     let area = Rect::from_min_size(
         pos2(strip_left, bar.top()),
         vec2((strip_right - strip_left).max(0.0), ROW_H),

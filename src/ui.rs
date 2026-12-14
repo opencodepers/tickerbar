@@ -560,8 +560,14 @@ impl App {
         self.context_menu_rect = None;
         let p = self.palette;
         let full = ui.max_rect();
+        let narrow = full.width() < 1500.0;
+        let show_clock = !narrow;
         let clock_text = fmt_local_now();
-        let clock_w = Self::text_width(ui, &clock_text, theme::f_clock());
+        let clock_w = if show_clock {
+            Self::text_width(ui, &clock_text, theme::f_clock())
+        } else {
+            0.0
+        };
         let row_h = crate::strip::ROW_H;
         // One block, measured but not yet placed.
         #[derive(Clone)]
@@ -620,7 +626,7 @@ impl App {
             };
             let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
             let after_gap = if after_w > 0.0 { gap } else { 0.0 };
-            let width = sym_w + gap + price_w + gap + pct_w + after_gap + after_w + spark_gap + spark_w;
+            let width = sym_w + gap + price_w + gap + pct_w + after_gap + after_w + spark_gap + spark_w + gap;
             pieces.push(BlockPiece {
                 symbol,
                 name: None,
@@ -640,12 +646,21 @@ impl App {
         // The strip starts right of the drag handle and the menu glyph.
         let base = full.left();
         let strip_left = base + 9.0 + 14.0 + 4.0 + 18.0 + 4.0 + 18.0 + 12.0;
+        let show_updated = !narrow;
+        let updated_w = if show_updated {
+            Self::text_width(ui, "Updated 00:00:00", theme::f_mono(12.0))
+        } else {
+            0.0
+        };
+        let right_reserved = 280.0f32.max(122.0 + clock_w);
+        let _ = updated_w;
         let strip = crate::strip::layout(
             self.cfg.width_mode,
             full,
             strip_left,
             &widths,
             clock_w,
+            right_reserved,
             self.watch_strip.scroll,
         );
         // The Fit strip moves left, slowly. It stops under the pointer, and a
@@ -961,7 +976,7 @@ impl App {
                     0.0
                 };
                 let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
-                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_gap + spark_w;
+                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_gap + spark_w + gap;
                 gain_pieces.push(BlockPiece {
                     symbol,
                     name: Some(mover.name.clone()),
@@ -986,7 +1001,8 @@ impl App {
                 bar2_layout_rect,
                 strip_left,
                 &gain_widths,
-                clock_w,
+                0.0,
+                right_reserved,
                 self.gain_strip.scroll,
             );
             let bar2_rect =
@@ -1201,19 +1217,29 @@ impl App {
             } else {
                 p.muted
             };
-            txt_r(
-                &bar2_painter,
-                bar2_rect.right() - 40.0,
-                bar2_rect.center().y,
-                upd_text,
-                theme::f_mono(12.0),
-                upd_colour,
-            );
+            if show_updated {
+                let upd_w = Self::text_width(ui, &upd_text, theme::f_mono(12.0));
+                let upd_right = seg_rect.right() + gap + upd_w;
+                txt_r(
+                    &bar2_painter,
+                    upd_right,
+                    bar2_rect.center().y,
+                    upd_text.clone(),
+                    theme::f_mono(12.0),
+                    upd_colour,
+                );
+                let arrow_left = upd_right + gap;
+                // arrow position uses arrow_left below via a stored variable
+                let _ = arrow_left;
+            }
+            let arrow_left = if show_updated {
+                let upd_w = Self::text_width(ui, &upd_text.clone(), theme::f_mono(12.0));
+                seg_rect.right() + gap + upd_w + gap
+            } else {
+                seg_rect.right() + gap
+            };
             // hide arrow
-            let arrow_rect = Rect::from_min_size(
-                pos2(bar2_rect.right() - 28.0, bar2_rect.center().y - 8.0),
-                vec2(16.0, 16.0),
-            );
+            let arrow_rect = Rect::from_min_size(pos2(arrow_left, bar2_rect.center().y - 8.0), vec2(16.0, 16.0));
             let arrow = ui.interact(arrow_rect, ui.scope_id().with("gainer-hide"), Sense::click());
             if arrow.clicked() {
                 child_click = true;
