@@ -33,3 +33,9 @@ check that proves it.
 - An account, a cloud, or a subscription. It is a local tool with an MIT licence.
 - Scraping a site that forbids it. Sources are the public Yahoo endpoints,
   Binance, and the user's own ChartsWatcher plan.
+
+## Two-bar layout (done)
+
+- Two stacked bars replace the old sidebar.
+- Gainers from ChartsWatcher toplist or fixed symbol list, crypto from Binance.
+- Marquee scroll, drag, wheel, edge fades.

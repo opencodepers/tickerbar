@@ -124,12 +124,12 @@ pub struct Config {
     /// Which facts each symbol shows, in order.
     #[serde(default = "default_fields", alias = "display_fields", alias = "visible_fields")]
     pub fields: Vec<String>,
-    /// Show the top-movers sidebar.
-    #[serde(default = "default_pin_on_top")]
-    pub sidebar_open: bool,
-    /// Width of the sidebar in pixels.
-    #[serde(default = "default_sidebar_width")]
-    pub sidebar_width: f32,
+    /// Show the gainers bar.
+    #[serde(default = "default_pin_on_top", alias = "sidebar_open")]
+    pub gainers_open: bool,
+    /// Stocks or crypto tab on the gainers bar.
+    #[serde(default)]
+    pub gainers_crypto: bool,
 }
 
 impl Default for Config {
@@ -153,8 +153,8 @@ impl Default for Config {
             cw_config: String::new(),
             pin_on_top: true,
             fields: default_fields(),
-            sidebar_open: true,
-            sidebar_width: 224.0,
+            gainers_open: true,
+            gainers_crypto: false,
         }
     }
 }
@@ -291,10 +291,6 @@ fn default_pin_on_top() -> bool {
 
 pub fn default_fields() -> Vec<String> {
     vec!["symbol".to_string(), "price".to_string()]
-}
-
-fn default_sidebar_width() -> f32 {
-    224.0
 }
 
 pub fn dir() -> Option<PathBuf> {

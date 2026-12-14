@@ -190,3 +190,18 @@ License 1.1; their licence texts are in `assets/`.
 ## Live shots
 
 `docs/shots/live/live_5s.png` and `live_45s.png` are real window grabs taken on a Windows machine with live Yahoo data on 2026-12-13.
+
+## Two-bar layout
+
+Tickerbar shows two stacked bars. Bar 1 holds the watchlist strip and the
+gainers show/hide toggle. Bar 2 holds the gainers strip with rank, symbol,
+price, change, percent and sparkline, plus a Stocks/Crypto switch, the
+Updated time and an arrow that hides the bar.
+
+A strip that does not fit scrolls as a marquee at about 38 points per
+second. It pauses under the pointer, can be dragged sideways, glides after
+release, and has 30-point edge fades. The mouse wheel or trackpad also
+scrolls an overflowing strip. A short click opens the detail card.
+
+Config keys: `gainers_open`, `gainers_crypto`. Old `sidebar_open` and
+`sidebar_width` keys still load.

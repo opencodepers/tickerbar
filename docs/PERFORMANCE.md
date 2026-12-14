@@ -31,3 +31,4 @@ profiler, so CPU and memory are read from Task Manager / `Get-Process`.
 `App::frames_drawn` counts frames; `App::frame_requested` is set when a
 repaint is requested. Over 10 s idle the frame count stays at about 10
 (one per clock second).
+| Scrolling bar (marquee) | ~1.5% of one core (estimated) | strip rolling |

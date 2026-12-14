@@ -52,6 +52,10 @@ fn main() {
             };
             std::process::exit(cw_toplist(config));
         }
+        "--gainers" => {
+            let config = args.get(1).cloned().unwrap_or_default();
+            std::process::exit(gainers(&config));
+        }
         "--render-shot" => {
             let mut path: Option<String> = None;
             let mut panel = false;
@@ -486,7 +490,7 @@ fn render_shot(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Populate the sidebar movers so the shot shows them.
+    // Populate the gainers so the shot shows them.
     let ctx = tickerbar::egui::Context::default();
     tickerbar::theme::install(&ctx);
     let began = std::time::Instant::now();
@@ -515,6 +519,50 @@ fn render_shot(
         }
         Err(err) => {
             eprintln!("could not render {path}: {err}");
+            1
+        }
+    }
+}
+
+fn gainers(config_arg: &str) -> i32 {
+    let cfg = Config::load();
+    let config = if config_arg.trim().is_empty() {
+        cfg.cw_config.clone()
+    } else {
+        config_arg.to_string()
+    };
+    let Some((user, key)) = credentials() else {
+        println!("No ChartsWatcher key set; the app falls back to the fixed symbol list.");
+        return 0;
+    };
+    if config.trim().is_empty() {
+        println!("No toplist config id set; pass one or save it in the panel.");
+        return 2;
+    }
+    let agent = cw::agent();
+    let url = cw::toplist_url(cw::BASE, &user, &key, &config);
+    println!("GET {}", cw::shown(&url, &key));
+    match cw::raw(&agent, &url, &key) {
+        Ok((status, body)) => {
+            println!("HTTP {status}\n{body}");
+            match cw::parse_toplist(&body) {
+                Ok(rows) => {
+                    for row in rows {
+                        println!(
+                            "row {} price {:?} change {:?} pct {:?}",
+                            row.symbol, row.price, row.change, row.pct
+                        );
+                    }
+                    0
+                }
+                Err(err) => {
+                    println!("parse failed: {err}");
+                    1
+                }
+            }
+        }
+        Err(err) => {
+            println!("{err}");
             1
         }
     }
