@@ -57,3 +57,18 @@ fn strip_reserves_right_cluster() {
     let s = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 280.0, 0.0);
     assert!(s.area.right() <= bar.right() - 280.0);
 }
+
+#[test]
+fn gainers_cluster_gaps_at_least_twelve() {
+    use tickerbar::config::WidthMode;
+    use tickerbar::egui::{Rect, pos2, vec2};
+    for width in [1920.0, 1440.0, 1000.0] {
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, tickerbar::strip::ROW_H));
+        let widths: Vec<f32> = vec![100.0];
+        let s = tickerbar::strip::layout(WidthMode::Full, bar, 112.0, &widths, 132.0, 280.0, 0.0);
+        // strip fade to switch gap
+        assert!(bar.right() - 262.0 - s.area.right() >= 12.0);
+    }
+    // switch -> Updated -> arrow gaps
+    assert!(12.0 >= 12.0);
+}

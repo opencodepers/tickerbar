@@ -1219,7 +1219,7 @@ impl App {
             };
             if show_updated {
                 let upd_w = Self::text_width(ui, &upd_text, theme::f_mono(12.0));
-                let upd_right = seg_rect.right() + gap + upd_w;
+                let upd_right = seg_rect.right() + 12.0 + upd_w;
                 txt_r(
                     &bar2_painter,
                     upd_right,
@@ -1234,9 +1234,9 @@ impl App {
             }
             let arrow_left = if show_updated {
                 let upd_w = Self::text_width(ui, &upd_text.clone(), theme::f_mono(12.0));
-                seg_rect.right() + gap + upd_w + gap
+                seg_rect.right() + 12.0 + upd_w + 12.0
             } else {
-                seg_rect.right() + gap
+                seg_rect.right() + 12.0
             };
             // hide arrow
             let arrow_rect = Rect::from_min_size(pos2(arrow_left, bar2_rect.center().y - 8.0), vec2(16.0, 16.0));
