@@ -652,7 +652,7 @@ impl App {
         } else {
             0.0
         };
-        let right_reserved = 280.0f32.max(122.0 + clock_w);
+        let right_reserved = 320.0f32.max(122.0 + clock_w);
         let _ = updated_w;
         let strip = crate::strip::layout(
             self.cfg.width_mode,
@@ -1090,9 +1090,15 @@ impl App {
             }
 
             // right cluster for bar2
+            let switch_font = theme::f_text_semibold(11.0);
+            let switch_w = 12.0
+                + Self::text_width(ui, "Stocks", switch_font.clone())
+                + 12.0
+                + Self::text_width(ui, "Crypto", switch_font.clone())
+                + 12.0;
             let seg_rect = Rect::from_min_size(
-                pos2(bar2_rect.right() - 272.0 + 10.0, bar2_rect.top() + 4.0),
-                vec2(108.0, 22.0),
+                pos2(bar2_rect.right() - right_reserved + 12.0, bar2_rect.top() + 4.0),
+                vec2(switch_w, 22.0),
             );
             // Stocks/Crypto switch
             let seg_bg = Rect::from_min_size(seg_rect.min, seg_rect.size());
@@ -1135,7 +1141,7 @@ impl App {
             };
             if show_updated {
                 let upd_w = Self::text_width(ui, &upd_text, theme::f_mono(12.0));
-                let upd_right = seg_rect.right() + 12.0 + upd_w;
+                let upd_right = seg_rect.right() + 24.0 + upd_w;
                 txt_r(
                     &bar2_painter,
                     upd_right,
@@ -1150,7 +1156,7 @@ impl App {
             }
             let arrow_left = if show_updated {
                 let upd_w = Self::text_width(ui, &upd_text.clone(), theme::f_mono(12.0));
-                seg_rect.right() + 12.0 + upd_w + 12.0
+                seg_rect.right() + 24.0 + upd_w + 24.0
             } else {
                 seg_rect.right() + 12.0
             };
