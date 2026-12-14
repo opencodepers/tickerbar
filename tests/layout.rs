@@ -89,3 +89,18 @@ fn bar_two_blocks_fit_left_of_switch() {
     let updated_left = switch_right + 12.0;
     assert!(updated_left - switch_right >= 12.0);
 }
+
+#[test]
+fn switch_selected_segment_stays_inside_pill() {
+    use tickerbar::egui::{Rect, pos2, vec2};
+    let outer = Rect::from_min_size(pos2(0.0, 0.0), vec2(108.0, 22.0));
+    let cell = Rect::from_min_size(
+        pos2(outer.left(), outer.top()),
+        vec2(outer.width() / 2.0, outer.height()),
+    );
+    let selected = cell.shrink(2.0);
+    assert!(selected.left() >= outer.left());
+    assert!(selected.right() <= outer.right());
+    assert!(selected.top() >= outer.top());
+    assert!(selected.bottom() <= outer.bottom());
+}

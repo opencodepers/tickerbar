@@ -1102,6 +1102,7 @@ impl App {
             );
             // Stocks/Crypto switch
             let seg_bg = Rect::from_min_size(seg_rect.min, seg_rect.size());
+            bar2_painter.rect_filled(seg_bg, 0.0, p.bg);
             bar2_painter.rect_filled(seg_bg, corner(8.0), p.surface);
             bar2_painter.rect_stroke(seg_bg, corner(8.0), stroke(1.0, p.line), StrokeKind::Inside);
             let labels = ["Stocks", "Crypto"];

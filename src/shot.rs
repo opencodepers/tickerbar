@@ -41,8 +41,8 @@ pub fn render_png(app: &mut App, path: &Path, width: f32, height: f32, ppp: f32)
     crate::theme::install(&ctx);
     let mut textures: HashMap<TextureId, Tex> = HashMap::new();
     let mut prims = Vec::new();
-    for frame in 0..3 {
-        let time = 1.0 + frame as f64 * 0.4;
+    for frame in 0..8 {
+        let time = frame as f64 * 0.2;
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height))),
             time: Some(time),
