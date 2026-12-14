@@ -348,6 +348,7 @@ pub struct App {
     /// The block a click picked. It is only a highlight: no popup opens.
     pub selected: Option<usize>,
     pub context_menu: Option<usize>,
+    pub context_menu_rect: Option<egui::Rect>,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub top_movers: Vec<(String, String, f64, f64)>,
@@ -370,6 +371,7 @@ pub struct App {
     pub detail_rects: Vec<egui::Rect>,
     /// Rects recorded while drawing, for the hit test.
     pub bar_rect: egui::Rect,
+    pub bar2_rect: Option<egui::Rect>,
     pub panel_rect: Option<egui::Rect>,
     pub clock_rect: egui::Rect,
     pub refresh_rect: egui::Rect,
@@ -566,6 +568,7 @@ impl App {
             persist: false,
             selected: None,
             context_menu: None,
+            context_menu_rect: None,
             sidebar_open,
             sidebar_width,
             top_movers: Vec::new(),
@@ -585,6 +588,7 @@ impl App {
             detail: None,
             detail_rects: Vec::new(),
             bar_rect: egui::Rect::NOTHING,
+            bar2_rect: None,
             panel_rect: None,
             clock_rect: egui::Rect::NOTHING,
             refresh_rect: egui::Rect::NOTHING,
@@ -2222,11 +2226,17 @@ impl App {
                 }
             }
             let ppp = ctx.pixels_per_point();
-            let mut rects =
-                crate::app::collect_clip_rects(self.bar_rect, self.panel_rect, self.detail_rect, self.dropdown_rect);
-            if let Some(sr) = self.sidebar_rect {
-                rects.push(sr);
+            let mut bars = vec![self.bar_rect];
+            if let Some(r) = self.bar2_rect {
+                bars.push(r);
             }
+            let mut rects = crate::app::collect_clip_rects(
+                &bars,
+                self.panel_rect,
+                self.detail_rect,
+                self.dropdown_rect,
+                self.context_menu_rect,
+            );
             // Also block rects (inside bar, but bar already covers them; keep union).
             let mut conv: Vec<(i32, i32, i32, i32)> = Vec::new();
             for r in &rects {
@@ -2253,12 +2263,17 @@ impl App {
 
 /// Collect the interactive rects for a frame into one list.
 pub fn collect_clip_rects(
-    bar: egui::Rect,
+    bars: &[egui::Rect],
     panel: Option<egui::Rect>,
     detail: Option<egui::Rect>,
     dropdown: Option<egui::Rect>,
+    context_menu: Option<egui::Rect>,
 ) -> Vec<egui::Rect> {
-    let mut out = vec![bar];
+    let mut out: Vec<egui::Rect> = bars
+        .iter()
+        .copied()
+        .filter(|r| r.width() > 0.0 && r.height() > 0.0)
+        .collect();
     if let Some(r) = panel {
         out.push(r);
     }
@@ -2266,6 +2281,9 @@ pub fn collect_clip_rects(
         out.push(r);
     }
     if let Some(r) = dropdown {
+        out.push(r);
+    }
+    if let Some(r) = context_menu {
         out.push(r);
     }
     out

@@ -515,6 +515,7 @@ impl App {
     // ---------------------------------------------------------------- bar ----
 
     pub(crate) fn bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        self.context_menu_rect = None;
         let p = self.palette;
         let full = ui.max_rect();
         let clock_text = fmt_local_now();
@@ -1008,6 +1009,7 @@ impl App {
             }
             painter.rect_filled(menu_rect, corner(R_MD), p.surface);
             painter.rect_stroke(menu_rect, corner(R_MD), stroke(1.0, p.line_strong), StrokeKind::Inside);
+            self.context_menu_rect = Some(menu_rect);
             let mut action: Option<&str> = None;
             for (i, label) in crate::app::CONTEXT_MENU_ITEMS.iter().enumerate() {
                 let row = Rect::from_min_size(
