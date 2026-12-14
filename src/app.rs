@@ -76,7 +76,7 @@ pub const CONTEXT_MENU_ITEMS: &[&str] = &[
     "Remove",
 ];
 
-/// Symbols fetched for the top-movers sidebar.
+/// Symbols fetched for the top movers.
 pub const MOVER_SYMBOLS: &[&str] = &[
     "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "BRK-B", "UNH", "JNJ", "V", "XOM", "JPM", "PG", "MA",
     "HD", "CVX", "MRK", "ABBV", "PEP", "KO", "AVGO", "COST", "WMT", "BAC", "NFLX", "ADBE", "CRM", "AMD", "INTC",
@@ -85,22 +85,6 @@ pub const MOVER_SYMBOLS: &[&str] = &[
 pub const MOVER_CRYPTO: &[&str] = &[
     "BTC-USD", "ETH-USD", "SOL-USD", "BNB-USD", "XRP-USD", "ADA-USD", "DOGE-USD", "AVAX-USD", "DOT-USD", "LINK-USD",
 ];
-
-/// Split a list of (symbol, price, change_pct) into top 5 gainers and top 5
-/// losers, sorted as required.
-pub fn split_movers(
-    items: &[(String, String, f64, f64)],
-) -> (Vec<(String, String, f64, f64)>, Vec<(String, String, f64, f64)>) {
-    let mut gainers: Vec<_> = items.iter().filter(|i| i.3 > 0.0).cloned().collect();
-    gainers.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
-    gainers.truncate(8);
-    let mut losers: Vec<_> = items.iter().filter(|i| i.3 < 0.0).cloned().collect();
-    losers.sort_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
-    losers.truncate(8);
-    (gainers, losers)
-}
-
-/// The facts a symbol block can show, in the order the chooser lists them.
 pub const FIELDS: &[&str] = &[
     "symbol",
     "price",
@@ -351,16 +335,18 @@ pub struct App {
     pub context_menu_rect: Option<egui::Rect>,
     pub gainers_open: bool,
     pub gainers_tab: usize,
-    pub top_movers: Vec<(String, String, f64, f64)>,
-    pub top_crypto: Vec<(String, String, f64, f64)>,
+    pub top_movers: Vec<crate::model::Mover>,
+    pub top_crypto: Vec<crate::model::Mover>,
     pub crypto_age: Option<std::time::Instant>,
     pub crypto_last_fetch: f64,
     pub movers_age: Option<std::time::Instant>,
+    pub movers_updated: Option<chrono::DateTime<chrono::Local>>,
+    pub movers_backoff: f64,
     pub movers_last_fetch: f64,
     #[cfg(windows)]
     pub hwnd: Option<usize>,
     pub movers_rx:
-        Option<std::sync::mpsc::Receiver<(Vec<(String, String, f64, f64)>, Vec<(String, String, f64, f64)>)>>,
+        Option<std::sync::mpsc::Receiver<Result<(Vec<crate::model::Mover>, Vec<crate::model::Mover>), String>>>,
     pub snapped_pending: Option<(f32, f32)>,
     /// The block whose detail card is open.
     pub detail: Option<usize>,
@@ -481,8 +467,8 @@ impl App {
         let cw_key = cfg.cw_key.clone();
         let cw_config = cfg.cw_config.clone();
         let pin_on_top = cfg.pin_on_top;
-        let gainers_open = cfg.sidebar_open;
-        let gainers_tab = 0;
+        let gainers_open = cfg.gainers_open;
+        let gainers_tab = if cfg.gainers_crypto { 1 } else { 0 };
         if cfg.fields.is_empty() {
             cfg.fields = crate::config::default_fields();
         }
@@ -573,6 +559,8 @@ impl App {
             crypto_age: None,
             crypto_last_fetch: 0.0,
             movers_age: None,
+            movers_updated: None,
+            movers_backoff: 0.0,
             movers_last_fetch: 0.0,
             #[cfg(windows)]
             hwnd: None,
@@ -1948,46 +1936,180 @@ impl App {
             ctx.request_repaint();
             self.frame_requested = true;
         }
-        // Top movers: fetch at most once a minute.
-        if self.movers_rx.is_none() && (self.movers_last_fetch == 0.0 || now - self.movers_last_fetch >= 60.0) {
+        // Top movers: rank every 30 s, fetch candles for the top 12.
+        let backoff = self.movers_backoff;
+        let due = self.movers_rx.is_none()
+            && (self.movers_last_fetch == 0.0 || now - self.movers_last_fetch >= 30.0 + backoff);
+        if due {
             self.movers_last_fetch = now;
             let (tx, rx) = std::sync::mpsc::channel();
             self.movers_rx = Some(rx);
-            let symbols: Vec<String> = MOVER_SYMBOLS.iter().map(|s| s.to_string()).collect();
-            let crypto_symbols: Vec<String> = MOVER_CRYPTO.iter().map(|s| s.to_string()).collect();
+            let tab = self.gainers_tab;
+            let cw_user = self.cfg.cw_user.clone();
+            let cw_key = self.cfg.cw_key.clone();
+            let cw_config = self.cfg.cw_config.clone();
             std::thread::spawn(move || {
+                use crate::model::Mover;
                 let agent = ureq::agent();
                 let now_unix = chrono::Local::now().timestamp();
-                let stock_results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
-                let mut stock_items = Vec::new();
-                for (sym, res) in stock_results {
-                    if let Ok(q) = res {
-                        let name = if q.name.is_empty() { sym.clone() } else { q.name.clone() };
-                        stock_items.push((sym, name, q.price, q.change_pct()));
+                // Stocks: ChartsWatcher toplist when a key is set, else fixed list.
+                let mut stock_items: Vec<Mover> =
+                    if !cw_user.trim().is_empty() && !cw_key.trim().is_empty() && !cw_config.trim().is_empty() {
+                        match crate::cw::fetch_toplist(&agent, crate::cw::BASE, &cw_user, &cw_key, &cw_config) {
+                            Ok(rows) => {
+                                let mut items: Vec<Mover> = Vec::new();
+                                for row in rows {
+                                    let Some(price) = row.price.filter(|p| *p > 0.0) else {
+                                        continue;
+                                    };
+                                    let pct = row.pct.unwrap_or(0.0);
+                                    let change = row.change.unwrap_or_else(|| {
+                                        if pct != 0.0 {
+                                            price - price / (1.0 + pct / 100.0)
+                                        } else {
+                                            0.0
+                                        }
+                                    });
+                                    let change_pct = if row.pct.is_some() {
+                                        pct
+                                    } else if price - change != 0.0 {
+                                        change / (price - change) * 100.0
+                                    } else {
+                                        0.0
+                                    };
+                                    items.push(Mover {
+                                        symbol: row.symbol.clone(),
+                                        name: row.symbol.clone(),
+                                        price,
+                                        change,
+                                        change_pct,
+                                        candles: Vec::new(),
+                                    });
+                                }
+                                // Fetch candles for top 12 only.
+                                items.sort_by(|a, b| {
+                                    b.change_pct
+                                        .partial_cmp(&a.change_pct)
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                });
+                                items.truncate(12);
+                                for m in &mut items {
+                                    if let Ok(q) = crate::yahoo::fetch_quote(&agent, &m.symbol, now_unix) {
+                                        if !q.name.is_empty() {
+                                            m.name = q.name.clone();
+                                        }
+                                        let closes: Vec<f32> = q.candles.iter().rev().take(20).rev().copied().collect();
+                                        if closes.len() >= 2 {
+                                            m.candles = closes;
+                                        }
+                                    }
+                                }
+                                items
+                            }
+                            Err(_) => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                // Fallback to fixed symbol list when CW is not set or failed.
+                if stock_items.is_empty() {
+                    let symbols: Vec<String> = MOVER_SYMBOLS.iter().map(|s| s.to_string()).collect();
+                    let results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
+                    let mut items: Vec<Mover> = Vec::new();
+                    for (sym, res) in results {
+                        if let Ok(q) = res {
+                            if q.price <= 0.0 {
+                                continue;
+                            }
+                            items.push(Mover {
+                                symbol: sym.clone(),
+                                name: if q.name.is_empty() { sym.clone() } else { q.name.clone() },
+                                price: q.price,
+                                change: q.price - q.previous_close,
+                                change_pct: q.change_pct(),
+                                candles: q.candles.iter().rev().take(20).rev().copied().collect(),
+                            });
+                        }
+                    }
+                    crate::app::rank_movers(&mut items);
+                    stock_items = items;
+                }
+                crate::app::rank_movers(&mut stock_items);
+                // Crypto: Binance tickers.
+                let binance_pairs: Vec<String> = crate::binance::PAIRS.iter().map(|(_, p)| p.to_string()).collect();
+                let mut crypto_items: Vec<Mover> =
+                    match crate::binance::fetch_tickers(&agent, crate::binance::API, &binance_pairs) {
+                        Ok(coins) => {
+                            let mut out = Vec::new();
+                            for coin in coins {
+                                if let Some(symbol) = crate::binance::coin(&coin.pair) {
+                                    if !MOVER_CRYPTO.contains(&symbol) {
+                                        continue;
+                                    }
+                                    if coin.price <= 0.0 {
+                                        continue;
+                                    }
+                                    out.push(Mover {
+                                        symbol: symbol.to_string(),
+                                        name: symbol.to_string(),
+                                        price: coin.price,
+                                        change: coin.change,
+                                        change_pct: coin.pct,
+                                        candles: Vec::new(),
+                                    });
+                                }
+                            }
+                            out.sort_by(|a, b| {
+                                b.change_pct
+                                    .partial_cmp(&a.change_pct)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            out.truncate(12);
+                            out
+                        }
+                        Err(_) => Vec::new(),
+                    };
+                // Fetch candles for crypto top 12 too (best effort).
+                for m in &mut crypto_items {
+                    if let Ok(q) = crate::yahoo::fetch_quote(&agent, &m.symbol, now_unix) {
+                        let closes: Vec<f32> = q.candles.iter().rev().take(20).rev().copied().collect();
+                        if closes.len() >= 2 {
+                            m.candles = closes;
+                        }
                     }
                 }
-                let crypto_results = crate::yahoo::fetch_batch(&agent, &crypto_symbols, now_unix);
-                let mut crypto_items = Vec::new();
-                for (sym, res) in crypto_results {
-                    if let Ok(q) = res {
-                        let name = if q.name.is_empty() { sym.clone() } else { q.name.clone() };
-                        crypto_items.push((sym, name, q.price, q.change_pct()));
-                    }
-                }
-                crypto_items.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
-                crypto_items.truncate(8);
-                let _ = tx.send((stock_items, crypto_items));
+                let _ = tab;
+                let ok = !stock_items.is_empty() || !crypto_items.is_empty();
+                let _ = tx.send(if ok {
+                    Ok((stock_items, crypto_items))
+                } else {
+                    Err("no gainers".to_string())
+                });
             });
         }
         // Collect finished mover fetch.
         if let Some(rx) = &self.movers_rx
-            && let Ok((stock_items, crypto_items)) = rx.try_recv()
+            && let Ok(result) = rx.try_recv()
         {
-            let (g, _) = split_movers(&stock_items);
-            self.top_movers = g;
-            self.top_crypto = crypto_items;
-            self.movers_age = Some(std::time::Instant::now());
-            self.crypto_age = Some(std::time::Instant::now());
+            match result {
+                Ok((stock_items, crypto_items)) => {
+                    let stock_ok = !stock_items.is_empty();
+                    let crypto_ok = !crypto_items.is_empty();
+                    if stock_ok {
+                        self.top_movers = stock_items;
+                    }
+                    if crypto_ok {
+                        self.top_crypto = crypto_items;
+                    }
+                    self.movers_age = Some(std::time::Instant::now());
+                    self.crypto_age = Some(std::time::Instant::now());
+                    self.movers_updated = Some(chrono::Local::now());
+                    self.movers_backoff = 0.0;
+                }
+                Err(_) => {
+                    self.movers_backoff = crate::yahoo::next_backoff(self.movers_backoff);
+                }
+            }
             self.movers_rx = None;
         }
 
@@ -2004,8 +2126,8 @@ impl App {
                 lines.push(format!("{} {} stale={}", e.symbol, price, stale));
             }
             lines.push("---movers---".to_string());
-            for (sym, _name, price, pct) in &self.top_movers {
-                lines.push(format!("GAINER {} {:.2} {:+.2}%", sym, price, pct));
+            for m in &self.top_movers {
+                lines.push(format!("GAINER {} {:.2} {:+.2}%", m.symbol, m.price, m.change_pct));
             }
             if let Some(dir) = crate::config::dir() {
                 let _ = std::fs::write(dir.join("state.txt"), lines.join("\n"));
@@ -2347,4 +2469,15 @@ impl eframe::App for App {
 /// Window height for the shown bars.
 pub fn stack_height_for(gainers_open: bool) -> f32 {
     crate::strip::ROW_H * if gainers_open { 2.0 } else { 1.0 }
+}
+
+/// Rank movers highest percent first, drop zero-price rows, keep 12.
+pub fn rank_movers(movers: &mut Vec<crate::model::Mover>) {
+    movers.retain(|m| m.price > 0.0);
+    movers.sort_by(|a, b| {
+        b.change_pct
+            .partial_cmp(&a.change_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    movers.truncate(12);
 }

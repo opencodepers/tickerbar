@@ -1,0 +1,39 @@
+use tickerbar::model::Mover;
+
+#[test]
+fn parse_binance_tickers_from_saved_response() {
+    let body = std::fs::read_to_string("tests/data/binance_ticker.json").unwrap();
+    let coins = tickerbar::binance::parse_tickers(&body).unwrap();
+    assert!(!coins.is_empty());
+    for c in &coins {
+        assert!(c.price > 0.0);
+    }
+}
+
+#[test]
+fn ranking_drops_zero_price_and_caps_at_twelve() {
+    let mut movers: Vec<Mover> = (0..15)
+        .map(|i| Mover {
+            symbol: format!("S{i}"),
+            name: format!("S{i}"),
+            price: if i == 3 { 0.0 } else { 10.0 },
+            change: 1.0,
+            change_pct: i as f64,
+            candles: Vec::new(),
+        })
+        .collect();
+    movers[13].change_pct = movers[12].change_pct;
+    tickerbar::app::rank_movers(&mut movers);
+    assert_eq!(movers.len(), 12);
+    assert!(movers.iter().all(|m| m.price > 0.0));
+    for w in movers.windows(2) {
+        assert!(w[0].change_pct >= w[1].change_pct);
+    }
+}
+
+#[test]
+fn backoff_grows_on_rate_limit() {
+    assert_eq!(tickerbar::yahoo::next_backoff(0.0), 4.0);
+    assert_eq!(tickerbar::yahoo::next_backoff(4.0), 8.0);
+    assert_eq!(tickerbar::yahoo::next_backoff(30.0), 30.0);
+}

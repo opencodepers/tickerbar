@@ -216,3 +216,14 @@ pub fn fmt_local_time(ts: i64) -> String {
         None => "--:--:--".to_string(),
     }
 }
+
+/// A top gainer row on bar 2.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mover {
+    pub symbol: String,
+    pub name: String,
+    pub price: f64,
+    pub change: f64,
+    pub change_pct: f64,
+    pub candles: Vec<f32>,
+}

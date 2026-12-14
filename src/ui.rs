@@ -567,6 +567,7 @@ impl App {
         #[derive(Clone)]
         struct BlockPiece {
             symbol: String,
+            name: Option<String>,
             price: String,
             pct: String,
             after: Option<String>,
@@ -622,6 +623,7 @@ impl App {
             let width = sym_w + gap + price_w + gap + pct_w + after_gap + after_w + spark_gap + spark_w;
             pieces.push(BlockPiece {
                 symbol,
+                name: None,
                 price,
                 pct,
                 after,
@@ -741,7 +743,7 @@ impl App {
         if gain_toggle.clicked() {
             child_click = true;
             self.gainers_open = !self.gainers_open;
-            self.cfg.sidebar_open = self.gainers_open;
+            self.cfg.gainers_open = self.gainers_open;
             self.save();
         }
         // Blocks, clipped to the strip: nothing reaches the clock.
@@ -902,8 +904,7 @@ impl App {
             0.0
         };
         let bar1_still = strip.scrolls()
-            && (ctx.pointer_hover_pos().is_some_and(|p| strip.area.contains(p))
-                || self.watch_strip.dragging);
+            && (ctx.pointer_hover_pos().is_some_and(|p| strip.area.contains(p)) || self.watch_strip.dragging);
         let input = crate::strip::ScrollInput {
             dt: ui.input(|i| i.stable_dt),
             period: strip.period,
@@ -914,7 +915,10 @@ impl App {
         };
         crate::strip::step_scroll(&mut self.watch_strip, &input);
         if strip.scrolls()
-            && (self.watch_strip.dragging || self.watch_strip.velocity.abs() > 0.05 || bar1_drag_dx != 0.0 || bar1_wheel != 0.0)
+            && (self.watch_strip.dragging
+                || self.watch_strip.velocity.abs() > 0.05
+                || bar1_drag_dx != 0.0
+                || bar1_wheel != 0.0)
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -925,17 +929,19 @@ impl App {
 
         // ---- second bar (gainers) ----
         if self.gainers_open {
-            let gain_data: Vec<(String, String, f64, f64)> = if self.gainers_tab == 0 {
+            let gain_data: Vec<crate::model::Mover> = if self.gainers_tab == 0 {
                 self.top_movers.clone()
             } else {
                 self.top_crypto.clone()
             };
             let mut gain_pieces: Vec<BlockPiece> = Vec::new();
-            for (rank, (sym, _name, price, pct)) in gain_data.iter().take(12).enumerate() {
-                let symbol = sym.clone();
+            for (rank, mover) in gain_data.iter().take(12).enumerate() {
+                let symbol = mover.symbol.clone();
+                let price = mover.price;
+                let pct = mover.change_pct;
                 let price_s = format!("{:.2}", price);
                 let pct_s = format!("{:+.2}%", pct);
-                let colour = if *pct >= 0.0 { p.success } else { p.danger };
+                let colour = if pct >= 0.0 { p.success } else { p.danger };
                 let sym_w = Self::text_width(ui, &symbol, theme::f_text_semibold(13.0));
                 let price_w = Self::text_width(
                     ui,
@@ -948,17 +954,24 @@ impl App {
                     "+00.00%",
                     pct_font.clone(),
                 ));
-                let spark_w = 0.0;
-                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_w;
+                let candles = mover.candles.clone();
+                let spark_w = if candles.len() >= 2 {
+                    crate::ui::BAR_SPARK_W
+                } else {
+                    0.0
+                };
+                let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
+                let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + spark_gap + spark_w;
                 gain_pieces.push(BlockPiece {
                     symbol,
+                    name: Some(mover.name.clone()),
                     price: price_s,
                     pct: pct_s,
                     after: None,
                     colour,
                     has_quote: true,
                     stale: false,
-                    candles: Vec::new(),
+                    candles,
                     width,
                     freshness: "fresh",
                     rank: Some(rank + 1),
@@ -1091,7 +1104,21 @@ impl App {
                 let price_w = Self::text_width(ui, &piece.price, price_font.clone());
                 txt(&strip2_painter, tx, cy + 0.5, &piece.price, price_font, piece.colour);
                 tx += price_w + gap;
-                txt(&strip2_painter, tx, cy + 0.5, &piece.pct, pct_font, piece.colour);
+                txt(
+                    &strip2_painter,
+                    tx,
+                    cy + 0.5,
+                    &piece.pct,
+                    pct_font.clone(),
+                    piece.colour,
+                );
+                tx += Self::text_width(ui, &piece.pct, pct_font);
+                if piece.candles.len() >= 2 {
+                    tx += gap;
+                    let spark =
+                        Rect::from_min_size(pos2(tx, cy - 9.0), vec2(crate::ui::BAR_SPARK_W, crate::ui::BAR_SPARK_H));
+                    sparkline(&strip2_painter, spark, &piece.candles, piece.colour, 1.1);
+                }
             }
             // Step scroll for bar 2.
             let bar2_wheel = if strip2.scrolls() {
@@ -1106,8 +1133,7 @@ impl App {
                 0.0
             };
             let bar2_still = strip2.scrolls()
-                && (ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p))
-                    || self.gain_strip.dragging);
+                && (ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p)) || self.gain_strip.dragging);
             let input2 = crate::strip::ScrollInput {
                 dt: ui.input(|i| i.stable_dt),
                 period: strip2.period,
@@ -1118,7 +1144,10 @@ impl App {
             };
             crate::strip::step_scroll(&mut self.gain_strip, &input2);
             if strip2.scrolls()
-                && (self.gain_strip.dragging || self.gain_strip.velocity.abs() > 0.05 || bar2_drag_dx != 0.0 || bar2_wheel != 0.0)
+                && (self.gain_strip.dragging
+                    || self.gain_strip.velocity.abs() > 0.05
+                    || bar2_drag_dx != 0.0
+                    || bar2_wheel != 0.0)
             {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
@@ -1145,6 +1174,7 @@ impl App {
                 let btn = ui.interact(cell, ui.scope_id().with(("gainer-tab", *label)), Sense::click());
                 if btn.clicked() {
                     self.gainers_tab = i;
+                    self.cfg.gainers_crypto = i == 1;
                     self.gain_strip.scroll = 0.0;
                     self.gain_strip.velocity = 0.0;
                     self.save();
@@ -1163,8 +1193,8 @@ impl App {
             }
             // Updated time
             let upd_text = self
-                .movers_age
-                .map(|_| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
+                .movers_updated
+                .map(|t| format!("Updated {}", t.format("%H:%M:%S")))
                 .unwrap_or_else(|| "Updated --:--:--".to_string());
             let upd_colour = if self.movers_age.map(|a| a.elapsed().as_secs() > 300).unwrap_or(false) {
                 p.danger
@@ -1188,7 +1218,7 @@ impl App {
             if arrow.clicked() {
                 child_click = true;
                 self.gainers_open = false;
-                self.cfg.sidebar_open = false;
+                self.cfg.gainers_open = false;
                 self.save();
             }
             if arrow.hovered() {
