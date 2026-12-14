@@ -58,6 +58,9 @@ fn main() {
             let mut light = false;
             let mut debug = false;
             let mut fit = false;
+            let mut detail = false;
+            let mut after = false;
+            let mut alerts: usize = 0;
             let mut width = PANEL_W;
             let mut canvas = 1440.0f32;
             let mut height: Option<f32> = None;
@@ -71,11 +74,15 @@ fn main() {
                     continue;
                 }
                 match arg.as_str() {
-                    "--width" | "--panel-width" | "--canvas" | "--height" | "--symbols" | "--scale" => skip = true,
+                    "--width" | "--panel-width" | "--canvas" | "--height" | "--symbols" | "--scale" | "--alerts" => {
+                        skip = true
+                    }
                     "--panel" => panel = true,
                     "--light" => light = true,
                     "--debug-input" => debug = true,
                     "--fit" => fit = true,
+                    "--detail" => detail = true,
+                    "--after" => after = true,
                     other => path = Some(other.to_string()),
                 }
             }
@@ -108,6 +115,15 @@ fn main() {
                     "--scale" => {
                         scale = iter.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(2.0);
                     }
+                    "--alerts" => {
+                        alerts = iter.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                    }
+                    "--detail" => {
+                        detail = true;
+                    }
+                    "--after" => {
+                        after = true;
+                    }
                     _ => {}
                 }
             }
@@ -121,7 +137,7 @@ fn main() {
                 std::process::exit(2);
             };
             std::process::exit(render_shot(
-                &path, panel, light, debug, fit, width, canvas, height, stocks, scale,
+                &path, panel, light, debug, fit, detail, after, alerts, width, canvas, height, stocks, scale,
             ));
         }
         "-h" | "--help" => usage(),
@@ -361,6 +377,9 @@ fn render_shot(
     light: bool,
     debug: bool,
     fit: bool,
+    detail: bool,
+    after: bool,
+    alerts: usize,
     panel_w: f32,
     canvas: f32,
     height_override: Option<f32>,
@@ -395,6 +414,45 @@ fn render_shot(
         })
         .collect();
     app.apply_results(results, 0.0, Instant::now());
+
+    if after {
+        if let Some(entry) = app.entries.get_mut(0) {
+            if let Some(q) = entry.quote.as_mut() {
+                q.after = Some(tickerbar::model::AfterHours {
+                    price: q.price + 0.5,
+                    change: 0.5,
+                    change_pct: 0.5 / q.price * 100.0,
+                    session: tickerbar::model::Session::Post,
+                });
+                q.market_state = tickerbar::model::MarketState::After;
+            }
+        }
+    }
+
+    if alerts > 0 {
+        if let Some(entry) = app.entries.get(0) {
+            let symbol = entry.symbol.clone();
+            for i in 0..alerts {
+                app.cfg
+                    .stocks
+                    .iter_mut()
+                    .find(|s| s.symbol.eq_ignore_ascii_case(&symbol))
+                    .map(|s| {
+                        s.alerts.push(tickerbar::config::AlertCfg {
+                            direction: tickerbar::config::AlertDirection::Above,
+                            price: 100.0 + i as f64,
+                            state: tickerbar::config::AlertState::Armed,
+                        })
+                    });
+            }
+        }
+    }
+
+    if detail {
+        if !app.entries.is_empty() {
+            app.detail = Some(0);
+        }
+    }
 
     if debug {
         app.debug_input = true;
