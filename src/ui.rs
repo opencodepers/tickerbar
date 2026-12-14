@@ -1,7 +1,7 @@
 //! Drawing for the bar, the strip and the panel, using Meridian tokens.
 
 use crate::app::{App, DETAIL_W, Entry, PANEL_GAP, PANEL_X};
-use crate::config::{POLL_CHOICES, Source, WidthMode};
+use crate::config::{POLL_CHOICES, Source};
 use crate::model::{fmt_local, fmt_local_now, fmt_local_time, fmt_volume};
 use crate::theme::{self, Palette, R_LG, R_MD, R_SM};
 use eframe::egui::{
@@ -123,6 +123,63 @@ fn sparkline(painter: &egui::Painter, rect: Rect, values: &[f32], color: Color32
         })
         .collect();
     painter.add(egui::Shape::line(points, stroke(width, color)));
+}
+
+fn paint_edge_fade(painter: &egui::Painter, area: Rect, colour: Color32) {
+    let fade = 30.0;
+    if area.width() <= fade * 2.0 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    // Left fade: opaque on the left, transparent on the right.
+    let i0 = mesh.vertices.len();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.left(), area.top()),
+        uv: egui::Pos2::ZERO,
+        color: colour,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.left() + fade, area.top()),
+        uv: egui::Pos2::ZERO,
+        color: Color32::from_rgba_premultiplied(colour.r(), colour.g(), colour.b(), 0),
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.left() + fade, area.bottom()),
+        uv: egui::Pos2::ZERO,
+        color: Color32::from_rgba_premultiplied(colour.r(), colour.g(), colour.b(), 0),
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.left(), area.bottom()),
+        uv: egui::Pos2::ZERO,
+        color: colour,
+    });
+    mesh.add_triangle(i0 as u32, (i0 + 1) as u32, (i0 + 2) as u32);
+    mesh.add_triangle(i0 as u32, (i0 + 2) as u32, (i0 + 3) as u32);
+    // Right fade.
+    let j0 = mesh.vertices.len();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.right() - fade, area.top()),
+        uv: egui::Pos2::ZERO,
+        color: Color32::from_rgba_premultiplied(colour.r(), colour.g(), colour.b(), 0),
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.right(), area.top()),
+        uv: egui::Pos2::ZERO,
+        color: colour,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.right(), area.bottom()),
+        uv: egui::Pos2::ZERO,
+        color: colour,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: pos2(area.right() - fade, area.bottom()),
+        uv: egui::Pos2::ZERO,
+        color: Color32::from_rgba_premultiplied(colour.r(), colour.g(), colour.b(), 0),
+    });
+    mesh.add_triangle(j0 as u32, (j0 + 1) as u32, (j0 + 2) as u32);
+    mesh.add_triangle(j0 as u32, (j0 + 2) as u32, (j0 + 3) as u32);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn corner(r: f32) -> CornerRadius {
@@ -689,6 +746,7 @@ impl App {
         }
         // Blocks, clipped to the strip: nothing reaches the clock.
         self.block_rects.clear();
+        let mut bar1_drag_dx = 0.0;
         let mut detail_pick: Option<usize> = None;
         let strip_clip = Rect::from_min_size(
             pos2(strip.area.left(), bar.top()),
@@ -698,21 +756,73 @@ impl App {
         for (index, block) in strip.blocks.clone() {
             let piece = &pieces[index];
             let cy = block.center().y;
-            let hover = ui.interact(block, ui.scope_id().with(("bar-stock", index)), Sense::click_and_drag());
-            if hover.drag_started() {
+            let resp = ui.interact(block, ui.scope_id().with(("bar-stock", index)), Sense::click_and_drag());
+            let mut block_drag_dx = 0.0;
+            if strip.scrolls() {
+                if resp.drag_started() {
+                    self.watch_strip.dragging = true;
+                    self.watch_strip.drag_samples.clear();
+                    if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                        self.watch_strip.drag_samples.push((self.now, pos.x));
+                    }
+                }
+                if self.watch_strip.dragging {
+                    block_drag_dx += resp.drag_delta().x;
+                    if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                        self.watch_strip.drag_samples.push((self.now, pos.x));
+                        while self.watch_strip.drag_samples.len() > 2
+                            && self.now - self.watch_strip.drag_samples[0].0 > 0.09
+                        {
+                            self.watch_strip.drag_samples.remove(0);
+                        }
+                    }
+                }
+                if resp.drag_stopped() {
+                    let mut v = 0.0;
+                    if let (Some(first), Some(last)) = (
+                        self.watch_strip.drag_samples.first().copied(),
+                        self.watch_strip.drag_samples.last().copied(),
+                    ) {
+                        let dt = (last.0 - first.0) as f32;
+                        if dt > 0.01 {
+                            v = (last.1 - first.1) / dt;
+                        }
+                        if self.now - last.0 > 0.09 {
+                            v = 0.0;
+                        }
+                    }
+                    self.watch_strip.velocity = v.clamp(-3000.0, 3000.0);
+                    self.watch_strip.dragging = false;
+                    self.watch_strip.drag_samples.clear();
+                }
+                if resp.clicked() {
+                    child_click = true;
+                    detail_pick = Some(index);
+                }
+                if strip.scrolls() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if self.watch_strip.dragging {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            } else if resp.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            if hover.clicked() {
+                if resp.clicked() {
+                    child_click = true;
+                    detail_pick = Some(index);
+                }
+            } else if resp.clicked() {
                 child_click = true;
                 detail_pick = Some(index);
             }
-            if hover.secondary_clicked() {
+            bar1_drag_dx += block_drag_dx;
+            if resp.secondary_clicked() {
                 child_click = true;
                 self.selected = Some(index);
                 self.context_menu = Some(index);
             }
             let card_open = self.panel_open || self.detail.is_some();
-            if hover.hovered() && !card_open {
+            if resp.hovered() && !card_open {
                 self.hover = Some(index);
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -724,7 +834,7 @@ impl App {
                     StrokeKind::Inside,
                 );
             }
-            if hover.hovered() && !card_open {
+            if resp.hovered() && !card_open {
                 painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
             }
             // Each piece is measured before it is drawn: a block that is
@@ -779,6 +889,40 @@ impl App {
             }
             self.block_rects.push(block);
         }
+        // Step scroll for bar 1.
+        let bar1_wheel = if strip.scrolls() {
+            let over = ctx.pointer_hover_pos().is_some_and(|p| strip.area.contains(p));
+            if over {
+                let d = ui.input(|i| i.smooth_scroll_delta);
+                if d.x.abs() > d.y.abs() { d.x } else { d.y }
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let bar1_still = strip.scrolls()
+            && (ctx.pointer_hover_pos().is_some_and(|p| strip.area.contains(p))
+                || self.watch_strip.dragging);
+        let input = crate::strip::ScrollInput {
+            dt: ui.input(|i| i.stable_dt),
+            period: strip.period,
+            area_w: strip.area.width(),
+            still: bar1_still,
+            drag_dx: bar1_drag_dx,
+            wheel: bar1_wheel,
+        };
+        crate::strip::step_scroll(&mut self.watch_strip, &input);
+        if strip.scrolls()
+            && (self.watch_strip.dragging || self.watch_strip.velocity.abs() > 0.05 || bar1_drag_dx != 0.0 || bar1_wheel != 0.0)
+        {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+        // Edge fade for bar 1.
+        if strip.scrolls() {
+            paint_edge_fade(&ui.painter(), strip.area, p.bg);
+        }
+
         // ---- second bar (gainers) ----
         if self.gainers_open {
             let gain_data: Vec<(String, String, f64, f64)> = if self.gainers_tab == 0 {
@@ -853,10 +997,59 @@ impl App {
                 vec2(strip2.area.width(), crate::strip::ROW_H),
             );
             let strip2_painter = bar2_painter.with_clip_rect(strip2_clip);
+            let mut bar2_drag_dx = 0.0;
             for (index, block) in strip2.blocks.clone() {
                 let piece = &gain_pieces[index];
                 let cy = block.center().y;
                 let resp = ui.interact(block, ui.scope_id().with(("gainer", index)), Sense::click_and_drag());
+                let mut b2dx = 0.0;
+                if strip2.scrolls() {
+                    if resp.drag_started() {
+                        self.gain_strip.dragging = true;
+                        self.gain_strip.drag_samples.clear();
+                        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                            self.gain_strip.drag_samples.push((self.now, pos.x));
+                        }
+                    }
+                    if self.gain_strip.dragging {
+                        b2dx += resp.drag_delta().x;
+                        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                            self.gain_strip.drag_samples.push((self.now, pos.x));
+                            while self.gain_strip.drag_samples.len() > 2
+                                && self.now - self.gain_strip.drag_samples[0].0 > 0.09
+                            {
+                                self.gain_strip.drag_samples.remove(0);
+                            }
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        let mut v = 0.0;
+                        if let (Some(first), Some(last)) = (
+                            self.gain_strip.drag_samples.first().copied(),
+                            self.gain_strip.drag_samples.last().copied(),
+                        ) {
+                            let dt = (last.0 - first.0) as f32;
+                            if dt > 0.01 {
+                                v = (last.1 - first.1) / dt;
+                            }
+                            if self.now - last.0 > 0.09 {
+                                v = 0.0;
+                            }
+                        }
+                        self.gain_strip.velocity = v.clamp(-3000.0, 3000.0);
+                        self.gain_strip.dragging = false;
+                        self.gain_strip.drag_samples.clear();
+                    }
+                    if strip2.scrolls() {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                    if self.gain_strip.dragging {
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
+                } else if resp.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                bar2_drag_dx += b2dx;
                 if resp.clicked() {
                     child_click = true;
                     let sym = piece.symbol.clone();
@@ -898,9 +1091,41 @@ impl App {
                 let price_w = Self::text_width(ui, &piece.price, price_font.clone());
                 txt(&strip2_painter, tx, cy + 0.5, &piece.price, price_font, piece.colour);
                 tx += price_w + gap;
-                let pct_w = Self::text_width(ui, &piece.pct, pct_font.clone());
                 txt(&strip2_painter, tx, cy + 0.5, &piece.pct, pct_font, piece.colour);
             }
+            // Step scroll for bar 2.
+            let bar2_wheel = if strip2.scrolls() {
+                let over = ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p));
+                if over {
+                    let d = ui.input(|i| i.smooth_scroll_delta);
+                    if d.x.abs() > d.y.abs() { d.x } else { d.y }
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let bar2_still = strip2.scrolls()
+                && (ctx.pointer_hover_pos().is_some_and(|p| strip2.area.contains(p))
+                    || self.gain_strip.dragging);
+            let input2 = crate::strip::ScrollInput {
+                dt: ui.input(|i| i.stable_dt),
+                period: strip2.period,
+                area_w: strip2.area.width(),
+                still: bar2_still,
+                drag_dx: bar2_drag_dx,
+                wheel: bar2_wheel,
+            };
+            crate::strip::step_scroll(&mut self.gain_strip, &input2);
+            if strip2.scrolls()
+                && (self.gain_strip.dragging || self.gain_strip.velocity.abs() > 0.05 || bar2_drag_dx != 0.0 || bar2_wheel != 0.0)
+            {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            if strip2.scrolls() {
+                paint_edge_fade(&bar2_painter, strip2.area, p.bg);
+            }
+
             // right cluster for bar2
             let seg_rect = Rect::from_min_size(
                 pos2(bar2_rect.right() - 272.0 + 10.0, bar2_rect.top() + 4.0),

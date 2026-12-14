@@ -20,6 +20,9 @@ pub const SCROLL_SPEED: f32 = 18.0;
 /// The strip keeps at least this much room; the clock text is cut instead.
 pub const MIN_STRIP: f32 = 150.0;
 
+/// Auto-scroll speed in points per second.
+pub const AUTO_SPEED: f32 = 38.0;
+
 /// State for one scrolling strip.
 #[derive(Clone, Debug)]
 pub struct StripState {
@@ -159,4 +162,38 @@ pub fn layout(mode: WidthMode, bar: Rect, strip_left: f32, widths: &[f32], clock
         offset,
         period,
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollInput {
+    pub dt: f32,
+    pub period: f32,
+    pub area_w: f32,
+    pub still: bool,
+    pub drag_dx: f32,
+    pub wheel: f32,
+}
+
+pub fn step_scroll(s: &mut StripState, i: &ScrollInput) {
+    let dt = i.dt.clamp(0.0, 0.05);
+    let overflow = i.period > i.area_w + 0.5;
+    if !overflow || i.period <= 0.0 {
+        s.scroll = 0.0;
+        s.velocity = 0.0;
+        return;
+    }
+    if s.dragging {
+        s.scroll -= i.drag_dx;
+    } else if i.wheel != 0.0 {
+        s.scroll -= i.wheel;
+        s.velocity = 0.0;
+    } else {
+        let target = if i.still { 0.0 } else { AUTO_SPEED };
+        s.velocity += (target - s.velocity) * (1.0 - (-dt * 3.2).exp());
+        if target == 0.0 && s.velocity.abs() < 0.05 {
+            s.velocity = 0.0;
+        }
+        s.scroll += s.velocity * dt;
+    }
+    s.scroll = s.scroll.rem_euclid(i.period);
 }

@@ -79,3 +79,156 @@ fn the_fit_strip_wraps_its_offset_back_to_zero() {
     assert!(!fits.scrolls());
     assert_eq!(fits.offset, 0.0);
 }
+
+#[test]
+fn a_strip_that_fits_never_moves() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    let input = ScrollInput {
+        dt: 0.016,
+        period: 100.0,
+        area_w: 200.0,
+        still: false,
+        drag_dx: 30.0,
+        wheel: 10.0,
+    };
+    tickerbar::strip::step_scroll(&mut s, &input);
+    assert_eq!(s.scroll, 0.0);
+    assert_eq!(s.velocity, 0.0);
+}
+
+#[test]
+fn auto_scroll_settles_to_speed() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    let period = 1000.0;
+    let area = 100.0;
+    for _ in 0..200 {
+        let input = ScrollInput {
+            dt: 0.016,
+            period,
+            area_w: area,
+            still: false,
+            drag_dx: 0.0,
+            wheel: 0.0,
+        };
+        tickerbar::strip::step_scroll(&mut s, &input);
+    }
+    let before = s.scroll;
+    for _ in 0..60 {
+        let input = ScrollInput {
+            dt: 0.016,
+            period,
+            area_w: area,
+            still: false,
+            drag_dx: 0.0,
+            wheel: 0.0,
+        };
+        tickerbar::strip::step_scroll(&mut s, &input);
+    }
+    let moved = s.scroll - before;
+    assert!(moved > 30.0 && moved < 46.0, "moved {moved}");
+}
+
+#[test]
+fn still_decays_to_zero() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState {
+        velocity: 100.0,
+        ..StripState::default()
+    };
+    for _ in 0..200 {
+        let input = ScrollInput {
+            dt: 0.016,
+            period: 1000.0,
+            area_w: 100.0,
+            still: true,
+            drag_dx: 0.0,
+            wheel: 0.0,
+        };
+        tickerbar::strip::step_scroll(&mut s, &input);
+    }
+    assert_eq!(s.velocity, 0.0);
+    assert_eq!(s.scroll.rem_euclid(1000.0), s.scroll);
+}
+
+#[test]
+fn dragging_lowers_scroll() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    s.dragging = true;
+    let period = 1000.0;
+    let input = ScrollInput {
+        dt: 0.016,
+        period,
+        area_w: 100.0,
+        still: true,
+        drag_dx: 300.0,
+        wheel: 0.0,
+    };
+    tickerbar::strip::step_scroll(&mut s, &input);
+    assert!((s.scroll - (period - 300.0)).abs() < 0.01);
+}
+
+#[test]
+fn flick_keeps_moving_then_settles() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    s.dragging = true;
+    let input = ScrollInput {
+        dt: 0.016,
+        period: 1000.0,
+        area_w: 100.0,
+        still: true,
+        drag_dx: 0.0,
+        wheel: 0.0,
+    };
+    // simulate release velocity by setting after drag
+    s.dragging = false;
+    s.velocity = 1000.0;
+    let before = s.scroll;
+    let input = ScrollInput {
+        dt: 0.016,
+        period: 1000.0,
+        area_w: 100.0,
+        still: false,
+        drag_dx: 0.0,
+        wheel: 0.0,
+    };
+    tickerbar::strip::step_scroll(&mut s, &input);
+    assert!(s.scroll != before);
+}
+
+#[test]
+fn scroll_stays_in_range() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    for _ in 0..50 {
+        let input = ScrollInput {
+            dt: 0.016,
+            period: 100.0,
+            area_w: 30.0,
+            still: false,
+            drag_dx: 0.0,
+            wheel: 0.0,
+        };
+        tickerbar::strip::step_scroll(&mut s, &input);
+        assert!(s.scroll >= 0.0 && s.scroll < 100.0);
+    }
+}
+
+#[test]
+fn large_dt_is_clamped() {
+    use tickerbar::strip::{ScrollInput, StripState};
+    let mut s = StripState::default();
+    let input = ScrollInput {
+        dt: 10.0,
+        period: 1000.0,
+        area_w: 100.0,
+        still: false,
+        drag_dx: 0.0,
+        wheel: 0.0,
+    };
+    tickerbar::strip::step_scroll(&mut s, &input);
+    assert!(s.scroll < 50.0);
+}

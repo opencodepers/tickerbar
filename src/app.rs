@@ -2216,7 +2216,7 @@ impl App {
             if let Some(r) = self.bar2_rect {
                 bars.push(r);
             }
-            let mut rects = crate::app::collect_clip_rects(
+            let rects = crate::app::collect_clip_rects(
                 &bars,
                 self.panel_rect,
                 self.detail_rect,
