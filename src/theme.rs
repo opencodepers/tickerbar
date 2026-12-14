@@ -138,6 +138,9 @@ pub fn f_symbol() -> FontId {
 pub fn f_text(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FONT_TEXT.into()))
 }
+pub fn f_text_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_TEXT_SEMIBOLD.into()))
+}
 pub fn f_price() -> FontId {
     FontId::new(12.5, FontFamily::Name(FONT_MONO_MEDIUM.into()))
 }

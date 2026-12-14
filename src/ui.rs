@@ -28,6 +28,18 @@ const BUTTON_H: f32 = 26.0;
 const DEBUG_H: f32 = 18.0;
 /// Width of the tiny sparkline inside a bar block.
 const SPARK_W: f32 = 40.0;
+/// Mockup top-bar block gap and sparkline size.
+pub const BAR_ITEM_GAP: f32 = 8.0;
+pub const BAR_SPARK_W: f32 = 56.0;
+pub const BAR_SPARK_H: f32 = 18.0;
+/// Mockup sidebar geometry.
+pub const SIDEBAR_W: f32 = 224.0;
+pub const SIDEBAR_HEADER_H: f32 = 44.0;
+pub const SIDEBAR_TABS_H: f32 = 28.0;
+pub const SIDEBAR_TABS_GAP: f32 = 3.0;
+pub const SIDEBAR_ROW_RANK_W: f32 = 14.0;
+pub const SIDEBAR_ROW_GAP: f32 = 8.0;
+pub const SIDEBAR_ROW_SYM_X: f32 = 34.0;
 /// One grey line under a control.
 const GREY_H: f32 = 16.0;
 /// The Source segmented control, ending on the panel's right edge.
@@ -505,14 +517,13 @@ impl App {
     pub(crate) fn bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = self.palette;
         let full = ui.max_rect();
-        let clock_text = format!("Local Time: {}", fmt_local_now());
+        let clock_text = fmt_local_now();
         let clock_w = Self::text_width(ui, &clock_text, theme::f_clock());
         let row_h = crate::strip::ROW_H;
         // One block, measured but not yet placed.
         struct Piece {
             symbol: String,
             price: String,
-            change: String,
             pct: String,
             after: Option<String>,
             colour: Color32,
@@ -520,16 +531,9 @@ impl App {
             stale: bool,
             candles: Vec<f32>,
             width: f32,
-            fields: Vec<String>,
-            values: Vec<String>,
             freshness: &'static str,
         }
-        let gap = 7.0;
-        let fields: Vec<String> = if self.cfg.fields.is_empty() {
-            crate::config::default_fields()
-        } else {
-            self.cfg.fields.clone()
-        };
+        let gap = crate::ui::BAR_ITEM_GAP;
         let mut pieces: Vec<Piece> = Vec::with_capacity(self.entries.len());
         for index in 0..self.entries.len() {
             let entry = &self.entries[index];
@@ -537,31 +541,43 @@ impl App {
             let colour = self.pulsed(&symbol, self.quote_color(entry));
             let has_quote = entry.quote.is_some();
             let stale = self.is_stale(entry);
-            let (price, change, pct, after) = match &entry.quote {
+            let (price, pct, after) = match &entry.quote {
                 Some(q) => (
                     q.price_str(),
-                    q.change_str(),
                     q.pct_str(),
                     if self.cfg.show_after_hours { q.after_str() } else { None },
                 ),
-                None => ("fetch failed".to_string(), String::new(), String::new(), None),
+                None => ("fetch failed".to_string(), String::new(), None),
             };
-            let values: Vec<String> = fields.iter().map(|f| crate::app::field_text(entry, f)).collect();
             let freshness = self.freshness(entry);
             let candles: Vec<f32> = entry.quote.as_ref().map(|q| q.candles.clone()).unwrap_or_default();
-            let spark_extra = if candles.len() >= 2 { SPARK_W + 8.0 } else { 0.0 };
-            let mut width = 0.0f32;
-            for (i, f) in fields.iter().enumerate() {
-                if i > 0 {
-                    width += gap;
-                }
-                width += crate::app::field_width(f);
-            }
-            width += 26.0 + spark_extra;
+            let sym_w = Self::text_width(ui, &symbol, theme::f_text_semibold(13.0));
+            let price_w = Self::text_width(
+                ui,
+                &price,
+                FontId::new(13.0, egui::FontFamily::Name(theme::FONT_MONO_MEDIUM.into())),
+            );
+            let pct_w = Self::text_width(ui, &pct, theme::f_mono(12.0));
+            let after_w = after
+                .as_deref()
+                .and_then(|s| s.split_once(' '))
+                .map(|(label, value)| {
+                    Self::text_width(ui, label, theme::f_mono(11.0))
+                        + gap
+                        + Self::text_width(ui, value, theme::f_mono(12.0))
+                })
+                .unwrap_or(0.0);
+            let spark_w = if candles.len() >= 2 {
+                crate::ui::BAR_SPARK_W
+            } else {
+                0.0
+            };
+            let spark_gap = if spark_w > 0.0 { gap } else { 0.0 };
+            let after_gap = if after_w > 0.0 { gap } else { 0.0 };
+            let width = sym_w + gap + price_w + gap + pct_w + after_gap + after_w + spark_gap + spark_w;
             pieces.push(Piece {
                 symbol,
                 price,
-                change,
                 pct,
                 after,
                 colour,
@@ -569,8 +585,6 @@ impl App {
                 stale,
                 candles,
                 width,
-                fields: fields.clone(),
-                values,
                 freshness,
             });
         }
@@ -655,7 +669,7 @@ impl App {
             self.sidebar_rect = Some(side_rect);
             painter.rect_filled(side_rect, 0.0, p.surface);
             painter.rect_stroke(side_rect, 0.0, stroke(1.0, p.line), StrokeKind::Inside);
-            // header row: back chevron + "Top gainers" + green LIVE dot
+            // header row: back chevron + "Top gainers" + green LIVE pill
             let chev_rect = Rect::from_min_size(pos2(side_rect.left() + 8.0, side_rect.top() + 10.0), vec2(24.0, 24.0));
             let chev = ui.interact(chev_rect, ui.scope_id().with("sidebar-chev"), Sense::click());
             if chev.clicked() {
@@ -666,35 +680,58 @@ impl App {
             txt(
                 &painter,
                 chev_rect.left() + 4.0,
-                chev_rect.top() + 4.0,
+                chev_rect.center().y,
                 "<",
                 theme::f_text(14.0),
                 p.muted,
             );
             txt(
                 &painter,
-                side_rect.left() + 36.0,
-                side_rect.top() + 14.0,
+                side_rect.left() + 40.0,
+                side_rect.top() + SIDEBAR_HEADER_H / 2.0,
                 "Top gainers",
-                theme::f_text(13.0),
+                theme::f_text_semibold(14.0),
                 p.text,
             );
-            // LIVE dot
-            painter.circle_filled(pos2(side_rect.right() - 44.0, side_rect.top() + 18.0), 3.0, p.success);
+            // LIVE pill
+            let live_font = theme::f_text_semibold(10.0);
+            let live_text_w = Self::text_width(ui, "LIVE", live_font.clone());
+            let live_w = 6.0 + 5.0 + live_text_w + 12.0;
+            let live_h = 14.0;
+            let live_rect = Rect::from_min_size(
+                pos2(
+                    side_rect.right() - 10.0 - live_w,
+                    side_rect.top() + (SIDEBAR_HEADER_H - live_h) / 2.0,
+                ),
+                vec2(live_w, live_h),
+            );
+            painter.rect_filled(live_rect, corner(R_SM), p.surface_2);
+            painter.rect_stroke(live_rect, corner(R_SM), stroke(1.0, p.line), StrokeKind::Inside);
+            painter.circle_filled(pos2(live_rect.left() + 6.0 + 3.0, live_rect.center().y), 3.0, p.success);
             txt(
                 &painter,
-                side_rect.right() - 36.0,
-                side_rect.top() + 14.0,
+                live_rect.left() + 6.0 + 6.0 + 5.0,
+                live_rect.center().y,
                 "LIVE",
-                theme::f_text(9.0),
+                live_font,
                 p.success,
             );
-            // tabs
-            let tab_y = side_rect.top() + header_row_height(10.0, 34.0);
-            let tab_w = (side_rect.width() - 20.0) / 2.0;
+            // tabs: equal cells inside one rounded box
+            let tabs_top = side_rect.top() + SIDEBAR_HEADER_H;
+            let tabs_container = Rect::from_min_size(
+                pos2(side_rect.left() + 10.0, tabs_top),
+                vec2(side_rect.width() - 20.0, SIDEBAR_TABS_H),
+            );
+            painter.rect_filled(tabs_container, corner(R_MD), p.bg);
+            let inner_left = tabs_container.left() + 3.0;
+            let inner_w = tabs_container.width() - 6.0;
+            let tab_w = (inner_w - SIDEBAR_TABS_GAP) / 2.0;
             for (i, label) in ["Stocks", "Crypto"].iter().enumerate() {
                 let tr = Rect::from_min_size(
-                    pos2(side_rect.left() + 10.0 + i as f32 * (tab_w + 3.0), tab_y),
+                    pos2(
+                        inner_left + i as f32 * (tab_w + SIDEBAR_TABS_GAP),
+                        tabs_container.top() + 3.0,
+                    ),
                     vec2(tab_w, 22.0),
                 );
                 let tresp = ui.interact(tr, ui.scope_id().with(("tab", *label)), Sense::click());
@@ -703,18 +740,24 @@ impl App {
                 }
                 if self.sidebar_tab == i {
                     painter.rect_filled(tr, corner(R_SM), p.surface_3);
+                    painter.rect_stroke(tr, corner(R_SM), stroke(1.0, p.line), StrokeKind::Inside);
                 }
+                let font = if self.sidebar_tab == i {
+                    theme::f_text_semibold(12.0)
+                } else {
+                    theme::f_text(12.0)
+                };
                 txt(
                     &painter,
-                    tr.center().x - 18.0,
-                    tr.top() + 5.0,
+                    tr.center().x,
+                    tr.center().y,
                     *label,
-                    theme::f_text(11.0),
+                    font,
                     if self.sidebar_tab == i { p.text } else { p.muted },
                 );
             }
             // rows
-            let mut y = tab_y + 28.0;
+            let mut y = tabs_top + SIDEBAR_TABS_H + 6.0 + 4.0;
             let rows: Vec<(String, String, String, f64, f64)> = if self.sidebar_tab == 0 {
                 self.top_movers
                     .iter()
@@ -734,7 +777,7 @@ impl App {
                 if y + 40.0 > side_rect.bottom() - 24.0 {
                     break;
                 }
-                let row = Rect::from_min_size(pos2(side_rect.left(), y), vec2(side_rect.width(), 36.0));
+                let row = Rect::from_min_size(pos2(side_rect.left(), y), vec2(side_rect.width(), 40.0));
                 let resp = ui.interact(row, ui.scope_id().with(("mover", sym.clone())), Sense::click());
                 if resp.clicked() {
                     if !self.entries.iter().any(|e| e.symbol == *sym) {
@@ -758,53 +801,53 @@ impl App {
                 // hairline
                 painter.line_segment(
                     [
-                        pos2(side_rect.left() + 8.0, y - 1.0),
-                        pos2(side_rect.right() - 8.0, y - 1.0),
+                        pos2(side_rect.left() + 6.0, y - 1.0),
+                        pos2(side_rect.right() - 6.0, y - 1.0),
                     ],
                     stroke(1.0, p.line),
                 );
-                txt(
+                txt_r(
                     &painter,
-                    side_rect.left() + 8.0,
-                    y + 2.0,
+                    side_rect.left() + 6.0 + SIDEBAR_ROW_RANK_W,
+                    y + 4.0,
                     rank,
-                    theme::f_text(10.0),
+                    theme::f_mono(11.0),
                     p.muted,
                 );
                 txt(
                     &painter,
-                    side_rect.left() + 24.0,
-                    y + 2.0,
+                    side_rect.left() + SIDEBAR_ROW_SYM_X,
+                    y + 4.0,
                     sym,
-                    theme::f_text(12.0),
+                    theme::f_text_semibold(13.0),
                     p.text,
                 );
                 if name != sym {
-                    let disp_name = truncate(ui, name, theme::f_text(9.0), side_rect.width() - 80.0);
+                    let disp_name = truncate(ui, name, theme::f_text(11.0), 92.0);
                     txt(
                         &painter,
-                        side_rect.left() + 24.0,
-                        y + 18.0,
+                        side_rect.left() + SIDEBAR_ROW_SYM_X,
+                        y + 20.0,
                         disp_name,
-                        theme::f_text(9.0),
+                        theme::f_text(11.0),
                         p.muted,
                     );
                 }
                 let pct_color = if *pct >= 0.0 { p.success } else { p.danger };
                 txt_r(
                     &painter,
-                    side_rect.right() - 8.0,
-                    y + 2.0,
+                    side_rect.right() - 12.0,
+                    y + 4.0,
                     format!("{:.2}", price),
-                    theme::f_mono(11.0),
+                    theme::f_mono(12.0),
                     p.text,
                 );
                 txt_r(
                     &painter,
-                    side_rect.right() - 8.0,
-                    y + 18.0,
+                    side_rect.right() - 12.0,
+                    y + 20.0,
                     format!("{:+.2}%", pct),
-                    theme::f_mono(10.0),
+                    theme::f_mono(12.0),
                     pct_color,
                 );
                 if resp.hovered() {
@@ -820,17 +863,29 @@ impl App {
                 y += 40.0;
             }
             // footer
-            let source = if self.sidebar_tab == 0 { "Yahoo" } else { "Binance" };
+            let source = if self.sidebar_tab == 0 {
+                "Sample data"
+            } else {
+                "Sample data"
+            };
             let updated = self
                 .movers_age
-                .map(|t| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
+                .map(|_| format!("Updated {}", chrono::Local::now().format("%H:%M:%S")))
                 .unwrap_or_else(|| "Updated --:--:--".to_string());
             txt(
                 &painter,
-                side_rect.left() + 8.0,
-                side_rect.bottom() - 18.0,
-                format!("{} \u{00b7} {}", updated, source),
-                theme::f_text(9.0),
+                side_rect.left() + 12.0,
+                side_rect.bottom() - 13.0,
+                updated,
+                theme::f_text(11.0),
+                p.muted,
+            );
+            txt_r(
+                &painter,
+                side_rect.right() - 12.0,
+                side_rect.bottom() - 13.0,
+                source,
+                theme::f_text(11.0),
                 p.muted,
             );
             self.register_passive("sidebar", side_rect);
@@ -889,54 +944,48 @@ impl App {
             // Each piece is measured before it is drawn: a block that is
             // narrower than its content shows a prefix with an ellipsis, and
             // the trailing pieces are left out instead of drawn on top.
-            let limit = block.right() - 3.0;
             let full = block.width() >= piece.width - 0.5;
+            let sym_font = theme::f_text_semibold(13.0);
+            let price_font = FontId::new(13.0, egui::FontFamily::Name(theme::FONT_MONO_MEDIUM.into()));
+            let pct_font = theme::f_mono(12.0);
+            let after_label_font = theme::f_mono(11.0);
+            let after_price_font = theme::f_mono(12.0);
             let mut tx = block.left();
-            for (i, field) in piece.fields.iter().enumerate() {
-                if i > 0 {
+            let sym_w = Self::text_width(ui, &piece.symbol, sym_font.clone());
+            txt(&strip_painter, tx, cy + 0.5, &piece.symbol, sym_font, p.text);
+            tx += sym_w + gap;
+            let mut price = piece.price.clone();
+            let price_colour = if piece.freshness == "stale" {
+                price = "--".to_string();
+                p.danger
+            } else if piece.freshness == "dim" {
+                price = format!("{} ~", price);
+                p.muted
+            } else if piece.has_quote {
+                piece.colour
+            } else {
+                p.danger
+            };
+            let price_w = Self::text_width(ui, &price, price_font.clone());
+            txt(&strip_painter, tx, cy + 0.5, &price, price_font, price_colour);
+            tx += price_w + gap;
+            let pct_w = Self::text_width(ui, &piece.pct, pct_font.clone());
+            txt(&strip_painter, tx, cy + 0.5, &piece.pct, pct_font, piece.colour);
+            tx += pct_w;
+            if let Some(after) = &piece.after {
+                if let Some((label, value)) = after.split_once(' ') {
                     tx += gap;
+                    let label_w = Self::text_width(ui, label, after_label_font.clone());
+                    txt(&strip_painter, tx, cy + 0.5, label, after_label_font, p.muted);
+                    tx += label_w + gap;
+                    txt(&strip_painter, tx, cy + 0.5, value, after_price_font.clone(), p.muted);
+                    tx += Self::text_width(ui, value, after_price_font.clone());
                 }
-                let f = crate::app::normalise_field(field);
-                let mut value = piece.values.get(i).cloned().unwrap_or_else(|| "--".to_string());
-                let fw = crate::app::field_width(field);
-                let font = match f.as_str() {
-                    "symbol" => theme::f_symbol(),
-                    "price" | "day_high" | "day_low" | "open" | "previous_close" | "bid" | "ask" => theme::f_price(),
-                    "change" | "change_pct" => theme::f_change(),
-                    "currency" => theme::f_after(),
-                    _ => theme::f_text(11.0),
-                };
-                let colour = match f.as_str() {
-                    "symbol" => p.text,
-                    "price" => {
-                        if piece.freshness == "stale" {
-                            value = "--".to_string();
-                            p.danger
-                        } else if piece.freshness == "dim" {
-                            value = format!("{} ~", value);
-                            p.muted
-                        } else if piece.has_quote {
-                            piece.colour
-                        } else {
-                            p.danger
-                        }
-                    }
-                    "change" | "change_pct" => piece.colour,
-                    _ => p.muted,
-                };
-                let right_aligned = !matches!(f.as_str(), "symbol" | "currency");
-                let tw = Self::text_width(ui, &value, font.clone());
-                let draw_x = if right_aligned { (tx + fw - tw).max(tx) } else { tx };
-                if draw_x + tw <= limit {
-                    txt(&strip_painter, draw_x, cy + 0.5, &value, font, colour);
-                }
-                tx += fw;
-            }
-            if piece.freshness == "stale" {
-                txt(&strip_painter, tx + 2.0, cy + 0.5, "stale", theme::f_change(), p.danger);
             }
             if full && piece.candles.len() >= 2 {
-                let spark = Rect::from_min_size(pos2(block.right() - 22.0 - SPARK_W, cy - 6.0), vec2(SPARK_W, 12.0));
+                tx += gap;
+                let spark =
+                    Rect::from_min_size(pos2(tx, cy - 9.0), vec2(crate::ui::BAR_SPARK_W, crate::ui::BAR_SPARK_H));
                 sparkline(&strip_painter, spark, &piece.candles, piece.colour, 1.1);
             }
             if full && piece.stale && piece.has_quote {
