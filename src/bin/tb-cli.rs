@@ -57,8 +57,10 @@ fn main() {
             let mut panel = false;
             let mut light = false;
             let mut debug = false;
+            let mut fit = false;
             let mut width = PANEL_W;
             let mut canvas = 1440.0f32;
+            let mut height: Option<f32> = None;
             let mut stocks: Option<Vec<String>> = None;
             let mut skip = false;
             let mut size = None;
@@ -69,10 +71,11 @@ fn main() {
                     continue;
                 }
                 match arg.as_str() {
-                    "--width" | "--panel-width" | "--canvas" | "--symbols" | "--scale" => skip = true,
+                    "--width" | "--panel-width" | "--canvas" | "--height" | "--symbols" | "--scale" => skip = true,
                     "--panel" => panel = true,
                     "--light" => light = true,
                     "--debug-input" => debug = true,
+                    "--fit" => fit = true,
                     other => path = Some(other.to_string()),
                 }
             }
@@ -87,6 +90,12 @@ fn main() {
                             .next()
                             .and_then(|value| value.parse::<f32>().ok())
                             .unwrap_or(1440.0);
+                    }
+                    "--height" => {
+                        height = iter.next().and_then(|value| value.parse::<f32>().ok());
+                    }
+                    "--fit" => {
+                        fit = true;
                     }
                     "--symbols" => {
                         stocks = iter.next().map(|list| {
@@ -111,7 +120,9 @@ fn main() {
                 );
                 std::process::exit(2);
             };
-            std::process::exit(render_shot(&path, panel, light, debug, width, canvas, stocks, scale));
+            std::process::exit(render_shot(
+                &path, panel, light, debug, fit, width, canvas, height, stocks, scale,
+            ));
         }
         "-h" | "--help" => usage(),
         other => {
@@ -349,14 +360,19 @@ fn render_shot(
     panel: bool,
     light: bool,
     debug: bool,
+    fit: bool,
     panel_w: f32,
     canvas: f32,
+    height_override: Option<f32>,
     stocks: Option<Vec<String>>,
     scale: f32,
 ) -> i32 {
     let mut cfg = Config::load();
     if light {
         cfg.theme = Theme::Light;
+    }
+    if fit {
+        cfg.width_mode = tickerbar::config::WidthMode::Fit;
     }
     if let Some(stocks) = stocks {
         cfg.stocks = stocks
@@ -412,11 +428,27 @@ fn render_shot(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // Populate the sidebar movers so the shot shows them.
+    let ctx = tickerbar::egui::Context::default();
+    tickerbar::theme::install(&ctx);
+    let began = std::time::Instant::now();
+    while began.elapsed() < std::time::Duration::from_secs(6) {
+        app.now = began.elapsed().as_secs_f64();
+        app.tick(&ctx);
+        if !app.top_movers.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     app.headless = true;
     // A Full strip may wrap when it is drawn, so ask for its rows first.
     let _ = shot::bar_rows(&mut app, canvas);
-    let height = if panel {
+    let height = if let Some(h) = height_override {
+        h
+    } else if panel {
         app.bar_height() + PANEL_GAP + app.panel_height() + 10.0
+    } else if app.sidebar_open {
+        app.bar_height() + tickerbar::ui::SIDEBAR_H
     } else {
         app.bar_height()
     };

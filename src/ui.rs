@@ -58,7 +58,7 @@ pub(crate) fn data_height(chartswatcher: bool, line: bool) -> f32 {
     height
 }
 
-pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32, debug: bool) -> f32 {
+pub fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32, debug: bool) -> f32 {
     PANEL_PAD
         + HEADER_H
         + stocks as f32 * ROW_H
@@ -74,6 +74,23 @@ pub(crate) fn panel_height_for(stocks: usize, hits: usize, note: bool, data: f32
         + FOOTER_H
         + PANEL_PAD
 }
+
+/// Height of the detail card for a given number of content rows.
+pub fn detail_height_for(rows: usize) -> f32 {
+    227.0 + rows as f32 * 19.0
+}
+
+/// Header row height from a font ascent plus padding.
+pub const fn header_row_height(ascent: f32, padding: f32) -> f32 {
+    ascent + padding
+}
+
+/// Height of the sidebar for a given number of rows and row height.
+pub const fn sidebar_height_for(rows: usize, row_h: f32) -> f32 {
+    72.0 + rows as f32 * row_h + 32.0
+}
+
+pub const SIDEBAR_H: f32 = sidebar_height_for(8, 40.0);
 
 /// One legible geometry helper: the i-th cell of a segmented control.
 fn seg_cell(rect: Rect, index: usize, count: usize) -> Rect {
@@ -298,6 +315,7 @@ impl App {
                 p.faint,
             );
             txt_r(&painter, right, y + 7.0, text, theme::f_mono(10.5), colour);
+            y += 19.0;
         }
         // Price alerts for this symbol.
         y += 4.0;
@@ -591,7 +609,8 @@ impl App {
         self.clock_rect = strip.clock;
         self.refresh_rect = strip.refresh;
         let bar = Rect::from_min_size(full.min, vec2(full.width(), strip.height()));
-        let painter = ui.painter().with_clip_rect(bar);
+        self.bar_rect = bar;
+        let painter = ui.painter();
         painter.rect_filled(bar, 0.0, p.bg);
         // The bottom line sits on the last row, however many rows there are.
         painter.rect_filled(
@@ -632,7 +651,8 @@ impl App {
         // Blocks, clipped to the strip: nothing reaches the clock.
         // Sidebar hangs below the bar at the left edge (mockup shape).
         if self.sidebar_open {
-            let side_rect = Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(self.sidebar_width, 360.0));
+            let side_rect = Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(self.sidebar_width, SIDEBAR_H));
+            self.sidebar_rect = Some(side_rect);
             painter.rect_filled(side_rect, 0.0, p.surface);
             painter.rect_stroke(side_rect, 0.0, stroke(1.0, p.line), StrokeKind::Inside);
             // header row: back chevron + "Top gainers" + green LIVE dot
@@ -670,7 +690,7 @@ impl App {
                 p.success,
             );
             // tabs
-            let tab_y = side_rect.top() + 44.0;
+            let tab_y = side_rect.top() + header_row_height(10.0, 34.0);
             let tab_w = (side_rect.width() - 20.0) / 2.0;
             for (i, label) in ["Stocks", "Crypto"].iter().enumerate() {
                 let tr = Rect::from_min_size(
@@ -817,6 +837,7 @@ impl App {
         } else {
             // collapsed: show handle to reopen
             let handle_rect = Rect::from_min_size(pos2(full.left(), bar.top()), vec2(4.0, bar.height()));
+            self.sidebar_rect = Some(handle_rect);
             let hr = ui.interact(handle_rect, ui.scope_id().with("sidebar-handle"), Sense::click());
             if hr.clicked() {
                 self.sidebar_open = true;
@@ -856,7 +877,7 @@ impl App {
             }
             if self.selected == Some(index) {
                 painter.rect_stroke(
-                    block.shrink2(vec2(0.0, 5.0)),
+                    block.shrink2(vec2(1.0, 5.0)),
                     R_SM,
                     stroke(1.5, p.text),
                     StrokeKind::Inside,
@@ -1003,6 +1024,7 @@ impl App {
                 self.detail_card(ui, ctx, index);
             }
         }
+        let painter = ui.painter();
         // Divider, refresh and the clock's own slot, measured from its text.
         Self::paint_divider(&painter, strip.divider_x, bar.center().y, p.line_strong);
         let refresh = strip.refresh;

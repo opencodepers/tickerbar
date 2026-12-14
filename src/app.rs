@@ -17,11 +17,12 @@ use std::time::{Duration, Instant};
 
 /// Height of the bar strip, in points.
 pub const BAR_H: f32 = 30.0;
+/// Height of the open sidebar, in points.
+pub const SIDEBAR_H: f32 = crate::ui::SIDEBAR_H;
 pub const PANEL_W: f32 = 420.0;
 pub const PANEL_X: f32 = 8.0;
 pub const PANEL_GAP: f32 = 6.0;
 pub const DETAIL_W: f32 = 328.0;
-pub const DETAIL_H: f32 = 420.0;
 
 pub struct Pulse {
     pub start: f64,
@@ -358,6 +359,7 @@ pub struct App {
     pub movers_age: Option<std::time::Instant>,
     pub movers_last_fetch: f64,
     pub sidebar_scroll: f32,
+    pub sidebar_rect: Option<egui::Rect>,
     #[cfg(windows)]
     pub hwnd: Option<usize>,
     pub movers_rx:
@@ -575,6 +577,7 @@ impl App {
             movers_age: None,
             movers_last_fetch: 0.0,
             sidebar_scroll: 0.0,
+            sidebar_rect: None,
             #[cfg(windows)]
             hwnd: None,
             movers_rx: None,
@@ -722,7 +725,16 @@ impl App {
 
     /// Height of the detail card plus its gap under the bar.
     pub fn detail_height(&self) -> f32 {
-        DETAIL_H
+        if let Some(idx) = self.detail {
+            if let Some(entry) = self.entries.get(idx) {
+                let has_after = entry.quote.as_ref().and_then(|q| q.after.as_ref()).is_some()
+                    && entry.quote.as_ref().and_then(|q| q.after_str()).is_some();
+                let alerts = self.alerts_for(&entry.symbol).len();
+                let rows = 6 + if has_after { 1 } else { 0 } + alerts;
+                return crate::ui::detail_height_for(rows);
+            }
+        }
+        crate::ui::detail_height_for(6)
     }
 
     /// Drop the socket, so a saved change starts a fresh subscription.
@@ -1767,6 +1779,11 @@ impl App {
     /// Pure hit test: does this point land on an interactive control?
     pub fn hit_test(&self, point: egui::Pos2) -> Hit {
         // Panel and detail card are interactive as a whole.
+        if let Some(r) = self.sidebar_rect {
+            if r.contains(point) {
+                return Hit::Interactive;
+            }
+        }
         if let Some(r) = self.panel_rect {
             if r.contains(point) {
                 return Hit::Interactive;
@@ -1799,7 +1816,7 @@ impl App {
         Hit::PassThrough
     }
 
-    fn tick(&mut self, ctx: &Context) {
+    pub fn tick(&mut self, ctx: &Context) {
         self.pulse.retain(|_, p| self.now - p.start < 0.6);
         let now = self.now;
         self.handle_tray(ctx);
@@ -2052,7 +2069,7 @@ impl App {
         } else {
             bar_w
         };
-        let sidebar_h: f32 = if self.sidebar_open { 360.0 } else { 0.0 };
+        let sidebar_h: f32 = if self.sidebar_open { SIDEBAR_H } else { 0.0 };
         // The window is the sidebar column plus the strip. When the sidebar is
         // open the column runs the full monitor height; the strip sits at the
         // top of the remaining width.
@@ -2205,8 +2222,11 @@ impl App {
                 }
             }
             let ppp = ctx.pixels_per_point();
-            let rects =
+            let mut rects =
                 crate::app::collect_clip_rects(self.bar_rect, self.panel_rect, self.detail_rect, self.dropdown_rect);
+            if let Some(sr) = self.sidebar_rect {
+                rects.push(sr);
+            }
             // Also block rects (inside bar, but bar already covers them; keep union).
             let mut conv: Vec<(i32, i32, i32, i32)> = Vec::new();
             for r in &rects {
