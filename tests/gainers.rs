@@ -1,3 +1,4 @@
+use tickerbar::binance;
 use tickerbar::model::Mover;
 
 #[test]
@@ -8,6 +9,21 @@ fn parse_binance_tickers_from_saved_response() {
     for c in &coins {
         assert!(c.price > 0.0);
     }
+}
+
+#[test]
+fn crypto_gainers_sort_and_filter() {
+    let body = std::fs::read_to_string("tests/data/binance_24hr.json").unwrap();
+    let gainers = binance::gainers_from_body(&body, 1_000_000.0).unwrap();
+    // dust (low volume) and negative dropped
+    assert!(gainers.iter().all(|c| c.pct > 0.0));
+    assert!(gainers.iter().all(|c| c.quote_volume.unwrap_or(0.0) >= 1_000_000.0));
+    for w in gainers.windows(2) {
+        assert!(w[0].pct >= w[1].pct);
+    }
+    assert!(gainers.len() <= 10);
+    // top pct among qualifying is first
+    assert_eq!(gainers[0].pair, "AAAUSDT");
 }
 
 #[test]

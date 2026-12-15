@@ -107,6 +107,7 @@ pub struct Coin {
     pub change: f64,
     pub pct: f64,
     pub previous_close: Option<f64>,
+    pub quote_volume: Option<f64>,
 }
 
 impl Coin {
@@ -115,7 +116,9 @@ impl Coin {
         if !(self.price > 0.0) {
             return None;
         }
-        let symbol = coin(&self.pair)?.to_string();
+        let symbol = coin(&self.pair)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| self.pair.clone());
         let previous_close = self
             .previous_close
             .filter(|close| *close > 0.0)
@@ -229,12 +232,70 @@ pub fn parse_tickers(body: &str) -> Result<Vec<Coin>, String> {
             change,
             pct,
             previous_close: item.get("prevClosePrice").and_then(number),
+            quote_volume: item.get("quoteVolume").and_then(number),
         });
     }
     if out.is_empty() {
         return Err("Binance sent no ticker rows.".to_string());
     }
     Ok(out)
+}
+
+/// `GET /api/v3/ticker/24hr` for every symbol.
+pub fn fetch_all_tickers(agent: &ureq::Agent, base: &str) -> Result<Vec<Coin>, String> {
+    let url = format!("{}/api/v3/ticker/24hr", base.trim_end_matches('/'));
+    match agent.get(&url).set("Accept", "application/json").call() {
+        Ok(response) => {
+            let body = response
+                .into_string()
+                .map_err(|e| format!("could not read the Binance answer: {e}"))?;
+            parse_tickers(&body)
+        }
+        Err(ureq::Error::Status(code, _)) => Err(match code {
+            429 => "Binance asked us to slow down (429).".to_string(),
+            418 => "Binance stopped answering (418).".to_string(),
+            _ => format!("Binance answered HTTP {code}."),
+        }),
+        Err(ureq::Error::Transport(err)) => {
+            let text = err.to_string();
+            if text.contains("timed out") || text.contains("timeout") {
+                Err("Binance did not answer in time.".to_string())
+            } else {
+                Err(format!("network: {text}"))
+            }
+        }
+    }
+}
+
+/// Top crypto gainers: positive percent, enough quote volume, sorted high to low.
+pub fn top_gainers(coins: &[Coin], min_quote_volume: f64) -> Vec<Coin> {
+    let mut out: Vec<Coin> = coins
+        .iter()
+        .filter(|c| c.price > 0.0 && c.pct > 0.0)
+        .filter(|c| c.quote_volume.unwrap_or(0.0) >= min_quote_volume)
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
+        b.pct
+            .partial_cmp(&a.pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.truncate(10);
+    out
+}
+
+/// Parse a recorded Binance 24hr answer and return the top gainers.
+pub fn gainers_from_body(body: &str, min_quote_volume: f64) -> Result<Vec<Coin>, String> {
+    let coins = parse_tickers(body)?;
+    Ok(top_gainers(&coins, min_quote_volume))
+}
+
+/// Aliases for tests and callers.
+pub fn parse_gainers(body: &str, min_quote_volume: f64) -> Result<Vec<Coin>, String> {
+    gainers_from_body(body, min_quote_volume)
+}
+pub fn crypto_gainers(body: &str, min_quote_volume: f64) -> Result<Vec<Coin>, String> {
+    gainers_from_body(body, min_quote_volume)
 }
 
 /// One miniTicker event: `c` is the last price, `o` the open, so the change and

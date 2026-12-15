@@ -1984,14 +1984,8 @@ impl App {
                                         candles: Vec::new(),
                                     });
                                 }
-                                // Keep only positive gainers.
-                                items.retain(|m| m.change_pct > 0.0);
-                                items.sort_by(|a, b| {
-                                    b.change_pct
-                                        .partial_cmp(&a.change_pct)
-                                        .unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                                items.truncate(10);
+                                // Take the rows in ChartsWatcher's own order.
+                                items.retain(|m| m.price > 0.0);
                                 items
                             }
                             Err(_) => Vec::new(),
@@ -2023,38 +2017,60 @@ impl App {
                     stock_items = items;
                 }
                 crate::app::rank_movers(&mut stock_items);
-                // Crypto: Binance tickers.
-                let binance_pairs: Vec<String> = crate::binance::PAIRS.iter().map(|(_, p)| p.to_string()).collect();
+                // Crypto: Binance 24h gainers.
                 let mut crypto_items: Vec<Mover> =
-                    match crate::binance::fetch_tickers(&agent, crate::binance::API, &binance_pairs) {
+                    match crate::binance::fetch_all_tickers(&agent, crate::binance::API) {
                         Ok(coins) => {
-                            let mut out = Vec::new();
-                            for coin in coins {
-                                if let Some(symbol) = crate::binance::coin(&coin.pair) {
-                                    if !MOVER_CRYPTO.contains(&symbol) {
-                                        continue;
+                            let gainers = crate::binance::top_gainers(&coins, 1_000_000.0);
+                            if gainers.is_empty() {
+                                // Fallback to the fixed coin list.
+                                let binance_pairs: Vec<String> =
+                                    crate::binance::PAIRS.iter().map(|(_, p)| p.to_string()).collect();
+                                match crate::binance::fetch_tickers(&agent, crate::binance::API, &binance_pairs) {
+                                    Ok(coins) => {
+                                        let mut out = Vec::new();
+                                        for coin in coins {
+                                            if let Some(symbol) = crate::binance::coin(&coin.pair)
+                                                && MOVER_CRYPTO.contains(&symbol)
+                                                && coin.price > 0.0
+                                                && coin.pct > 0.0
+                                            {
+                                                out.push(Mover {
+                                                    symbol: symbol.to_string(),
+                                                    name: symbol.to_string(),
+                                                    price: coin.price,
+                                                    change: coin.change,
+                                                    change_pct: coin.pct,
+                                                    candles: Vec::new(),
+                                                });
+                                            }
+                                        }
+                                        out.sort_by(|a, b| {
+                                            b.change_pct.partial_cmp(&a.change_pct).unwrap_or(std::cmp::Ordering::Equal)
+                                        });
+                                        out.truncate(10);
+                                        out
                                     }
-                                    if coin.price <= 0.0 {
-                                        continue;
-                                    }
-                                    out.push(Mover {
-                                        symbol: symbol.to_string(),
-                                        name: symbol.to_string(),
-                                        price: coin.price,
-                                        change: coin.change,
-                                        change_pct: coin.pct,
-                                        candles: Vec::new(),
-                                    });
+                                    Err(_) => Vec::new(),
                                 }
+                            } else {
+                                gainers
+                                    .into_iter()
+                                    .map(|coin| {
+                                        let symbol = crate::binance::coin(&coin.pair)
+                                            .map(|s| s.to_string())
+                                            .unwrap_or_else(|| coin.pair.clone());
+                                        Mover {
+                                            symbol,
+                                            name: coin.pair.clone(),
+                                            price: coin.price,
+                                            change: coin.change,
+                                            change_pct: coin.pct,
+                                            candles: Vec::new(),
+                                        }
+                                    })
+                                    .collect()
                             }
-                            out.retain(|m| m.change_pct > 0.0);
-                            out.sort_by(|a, b| {
-                                b.change_pct
-                                    .partial_cmp(&a.change_pct)
-                                    .unwrap_or(std::cmp::Ordering::Equal)
-                            });
-                            out.truncate(10);
-                            out
                         }
                         Err(_) => Vec::new(),
                     };

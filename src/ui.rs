@@ -190,6 +190,19 @@ fn stroke(width: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
 
+/// The rect that highlights one bar item: 6 points of padding on each side.
+pub fn highlight_rect(rect: Rect) -> Rect {
+    rect.expand2(vec2(6.0, 0.0)).shrink2(vec2(0.0, 5.0))
+}
+
+/// Alias for highlight_rect.
+pub fn item_highlight_rect(rect: Rect) -> Rect {
+    highlight_rect(rect)
+}
+pub fn highlight_bounds(rect: Rect) -> Rect {
+    highlight_rect(rect)
+}
+
 pub fn switch_shapes(seg_bg: Rect, selected: usize, p: &crate::theme::Palette) -> Vec<egui::Shape> {
     let mut shapes = Vec::new();
     shapes.push(egui::Shape::Rect(egui::epaint::RectShape::filled(seg_bg, corner(8.0), p.bg)));
@@ -869,14 +882,18 @@ impl App {
             }
             if self.selected == Some(index) {
                 painter.rect_stroke(
-                    block.shrink2(vec2(1.0, 5.0)),
-                    R_SM,
+                    block.expand2(vec2(6.0, 0.0)).shrink2(vec2(0.0, 5.0)),
+                    corner(6.0),
                     stroke(1.5, p.text),
-                    StrokeKind::Inside,
+                    StrokeKind::Outside,
                 );
             }
             if resp.hovered() && !card_open {
-                painter.rect_filled(block.shrink2(vec2(0.0, 5.0)), R_SM, p.surface_2);
+                painter.rect_filled(
+                    block.expand2(vec2(6.0, 0.0)).shrink2(vec2(0.0, 5.0)),
+                    corner(6.0),
+                    p.surface_2,
+                );
             }
             // Each piece is measured before it is drawn: a block that is
             // narrower than its content shows a prefix with an ellipsis, and
@@ -1141,6 +1158,7 @@ impl App {
                 if btn.clicked() {
                     self.gainers_tab = i;
                     self.cfg.gainers_crypto = i == 1;
+                    self.movers_last_fetch = 0.0;
                     self.save();
                 }
                 txt(

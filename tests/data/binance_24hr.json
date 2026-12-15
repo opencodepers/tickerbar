@@ -1,0 +1,14 @@
+[
+  {"symbol":"AAAUSDT","lastPrice":"10.0","priceChangePercent":"50.0","quoteVolume":"2000000"},
+  {"symbol":"BBBUSDT","lastPrice":"5.0","priceChangePercent":"10.0","quoteVolume":"500000"},
+  {"symbol":"CCCUSDT","lastPrice":"2.0","priceChangePercent":"30.0","quoteVolume":"50000"},
+  {"symbol":"DDDUSDT","lastPrice":"1.0","priceChangePercent":"-5.0","quoteVolume":"10000000"},
+  {"symbol":"EEEUSDT","lastPrice":"3.0","priceChangePercent":"20.0","quoteVolume":"1500000"},
+  {"symbol":"FFFUSDT","lastPrice":"0.5","priceChangePercent":"5.0","quoteVolume":"100000"},
+  {"symbol":"GGGUSDT","lastPrice":"7.0","priceChangePercent":"40.0","quoteVolume":"3000000"},
+  {"symbol":"HHHUSDT","lastPrice":"8.0","priceChangePercent":"15.0","quoteVolume":"1200000"},
+  {"symbol":"IIIUSDT","lastPrice":"4.0","priceChangePercent":"25.0","quoteVolume":"900000"},
+  {"symbol":"JJJUSDT","lastPrice":"6.0","priceChangePercent":"35.0","quoteVolume":"2500000"},
+  {"symbol":"KKKUSDT","lastPrice":"9.0","priceChangePercent":"45.0","quoteVolume":"1800000"},
+  {"symbol":"LLLUSDT","lastPrice":"1.5","priceChangePercent":"12.0","quoteVolume":"700000"}
+]

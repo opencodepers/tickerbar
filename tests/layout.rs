@@ -106,6 +106,15 @@ fn switch_selected_segment_stays_inside_pill() {
 }
 
 #[test]
+fn highlight_bounds_has_padding() {
+    use tickerbar::egui::{Rect, pos2, vec2};
+    use tickerbar::ui::highlight_rect;
+    let text_width = 80.0f32;
+    let block = Rect::from_min_size(pos2(0.0, 0.0), vec2(text_width, 30.0));
+    let hl = highlight_rect(block);
+    assert!(hl.width() >= text_width + 12.0);
+}
+
 fn switch_shape_counts() {
     use tickerbar::egui::{Rect, pos2, vec2};
     use tickerbar::theme::Palette;

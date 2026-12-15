@@ -4,8 +4,10 @@
 //! The key is a secret. No message here ever holds it: every string goes
 //! through [`redact`] first, and a URL is only shown with [`REDACTED`].
 
+use crate::config;
 use crate::model::{MarketState, Quote};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const BASE: &str = "https://app.chartswatcher.com";
@@ -210,6 +212,13 @@ pub fn fetch_toplist(
     config: &str,
 ) -> Result<Vec<CwRow>, String> {
     let body = get(agent, &toplist_url(base, user, key, config), key)?;
+    // Log the raw JSON response once so its shape can be checked.
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::Relaxed)
+        && let Some(dir) = config::dir()
+    {
+        let _ = std::fs::write(dir.join("gainers-raw.json"), &body);
+    }
     parse_toplist(&body)
 }
 
