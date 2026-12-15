@@ -257,7 +257,7 @@ pub fn parse_toplist(body: &str) -> Result<Vec<CwRow>, String> {
                 let Some(number) = column.get("value").and_then(number_from) else {
                     continue;
                 };
-                if key.contains("pct") || key.contains("percent") {
+                if key.contains("prz") || key.contains("pct") || key.contains("percent") || key.contains("ratio") {
                     found.pct.get_or_insert(number);
                 } else if key.contains("change") {
                     found.change.get_or_insert(number);
@@ -272,6 +272,11 @@ pub fn parse_toplist(body: &str) -> Result<Vec<CwRow>, String> {
         return Err("ChartsWatcher sent no chart-list rows.".to_string());
     }
     Ok(out)
+}
+
+/// Find one row by symbol, ignoring case.
+pub fn row_for<'a>(rows: &'a [CwRow], symbol: &str) -> Option<&'a CwRow> {
+    rows.iter().find(|row| row.symbol.eq_ignore_ascii_case(symbol))
 }
 
 /// One bar quote from one toplist row. A missing price or change column is a

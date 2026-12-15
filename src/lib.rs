@@ -23,4 +23,5 @@ pub mod universe;
 #[cfg(windows)]
 pub mod winhit;
 pub mod worker;
+pub mod webull;
 pub mod yahoo;

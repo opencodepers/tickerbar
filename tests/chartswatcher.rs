@@ -221,6 +221,15 @@ fn the_key_never_appears_in_a_message() {
 }
 
 #[test]
+#[test]
+fn parse_real_chartswatcher_toplist_rows() {
+    let body = std::fs::read_to_string("docs/checks/gainers-raw.json").unwrap();
+    let rows = cw::parse_toplist(&body).unwrap();
+    assert!(rows.len() > 10, "{}", rows.len());
+    assert!(rows.iter().all(|row| row.pct.is_some()));
+    assert!(rows.iter().all(|row| row.price.unwrap_or(0.0) > 0.0));
+}
+
 fn a_yahoo_source_never_calls_chartswatcher() {
     let server = fake(|_| (200, "{}".to_string()), Duration::ZERO);
     let mut cfg = feed(&server.base);

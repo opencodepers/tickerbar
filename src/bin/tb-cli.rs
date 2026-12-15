@@ -523,6 +523,7 @@ fn render_shot(
         }
         app.top_movers = movers;
         app.top_crypto = app.top_movers.clone();
+        app.gainers_source = "Fake list, fake quotes".to_string();
         app.movers_updated = Some(chrono::Local::now());
         app.movers_age = Some(std::time::Instant::now());
     }

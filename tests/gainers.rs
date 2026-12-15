@@ -1,5 +1,6 @@
 use tickerbar::binance;
 use tickerbar::model::Mover;
+use tickerbar::webull;
 
 #[test]
 fn parse_binance_tickers_from_saved_response() {
@@ -48,6 +49,22 @@ fn ranking_drops_zero_price_and_caps_at_ten() {
 }
 
 #[test]
+#[test]
+fn parse_webull_gainers_from_saved_response() {
+    let body = std::fs::read_to_string("tests/data/webull_gainers.json").unwrap();
+    let rows = webull::parse_gainers(&body).unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(rows[0].symbol, "NWGL");
+    assert!(!rows[0].name.is_empty());
+}
+
+#[test]
+fn parse_webull_gainers_alias_works() {
+    let body = std::fs::read_to_string("tests/data/webull_gainers.json").unwrap();
+    let rows = webull::gainers_from_body(&body).unwrap();
+    assert_eq!(rows.len(), webull::parse(&body).unwrap().len());
+}
+
 fn backoff_grows_on_rate_limit() {
     assert_eq!(tickerbar::yahoo::next_backoff(0.0), 4.0);
     assert_eq!(tickerbar::yahoo::next_backoff(4.0), 8.0);
