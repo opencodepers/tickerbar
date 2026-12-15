@@ -985,13 +985,14 @@ impl App {
 
         // ---- second bar (gainers) ----
         if self.gainers_open {
+            let gap = 3.0f32;
             let gain_data: Vec<crate::model::Mover> = if self.gainers_tab == 0 {
                 self.top_movers.clone()
             } else {
                 self.top_crypto.clone()
             };
             let mut gain_pieces: Vec<BlockPiece> = Vec::new();
-            for (rank, mover) in gain_data.iter().take(12).enumerate() {
+            for (rank, mover) in gain_data.iter().take(10).enumerate() {
                 let symbol = mover.symbol.clone();
                 let price = mover.price;
                 let pct = mover.change_pct;
@@ -1005,11 +1006,7 @@ impl App {
                     FontId::new(13.0, egui::FontFamily::Name(theme::FONT_MONO_MEDIUM.into())),
                 );
                 let pct_font = theme::f_mono(12.0);
-                let pct_w = Self::text_width(ui, &pct_s, pct_font.clone()).max(Self::text_width(
-                    ui,
-                    "+00.00%",
-                    pct_font.clone(),
-                ));
+                let pct_w = Self::text_width(ui, &pct_s, pct_font.clone());
                 let width = 14.0 + gap + sym_w + gap + price_w + gap + pct_w + gap;
                 gain_pieces.push(BlockPiece {
                     symbol,
@@ -1040,6 +1037,7 @@ impl App {
             }
             gain_pieces.truncate(fit_count);
             let gain_widths: Vec<f32> = gain_pieces.iter().map(|piece| piece.width).collect();
+            let bar2_reserved = 272.0f32;
             let bar2_layout_rect =
                 Rect::from_min_size(pos2(full.left(), bar.bottom()), vec2(full.width(), crate::strip::ROW_H));
             let strip2 = crate::strip::layout(
@@ -1048,7 +1046,7 @@ impl App {
                 strip_left,
                 &gain_widths,
                 0.0,
-                right_reserved,
+                bar2_reserved,
                 0.0,
             );
             let bar2_rect =
@@ -1078,6 +1076,10 @@ impl App {
                 let cy = block.center().y;
                 let resp = ui.interact(block, ui.scope_id().with(("gainer", index)), Sense::click());
                 bar2_drag_dx = 0.0;
+                if resp.hovered() {
+                    bar2_painter.rect_filled(highlight_rect(block), corner(6.0), p.surface_2);
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if resp.clicked() {
                     child_click = true;
                     let sym = piece.symbol.clone();
@@ -1138,7 +1140,7 @@ impl App {
                 + Self::text_width(ui, "Crypto", switch_font.clone())
                 + 12.0;
             let seg_rect = Rect::from_min_size(
-                pos2(bar2_rect.right() - right_reserved + 12.0, bar2_rect.top() + 4.0),
+                pos2(bar2_rect.right() - bar2_reserved + 12.0, bar2_rect.top() + 4.0),
                 vec2(switch_w, 22.0),
             );
             // Stocks/Crypto switch
@@ -1146,6 +1148,26 @@ impl App {
             let shapes = switch_shapes(seg_bg, self.gainers_tab, &p);
             for shape in shapes {
                 bar2_painter.add(shape);
+            }
+            // Fill the dead space when fewer than ten gainers are shown.
+            if gain_pieces.len() < 10 && !gain_pieces.is_empty() {
+                let last_right = strip2
+                    .blocks
+                    .last()
+                    .map(|b| b.1.right())
+                    .unwrap_or(strip2.area.left());
+                let start = last_right + gap;
+                let end = seg_rect.left() - 12.0;
+                if end - start > 60.0 {
+                    txt(
+                        &bar2_painter,
+                        start,
+                        bar2_rect.center().y,
+                        "no more gainers",
+                        theme::f_text(11.0),
+                        p.faint,
+                    );
+                }
             }
             let labels = ["Stocks", "Crypto"];
             let cell_w = seg_bg.width() / 2.0;
@@ -2034,11 +2056,25 @@ impl App {
 }
 
 fn txt(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontId, color: Color32) {
-    painter.text(pos2(x, y), Align2::LEFT_CENTER, text, font, color);
+    let ppp = painter.ctx().pixels_per_point().max(0.001);
+    painter.text(
+        pos2((x * ppp).round() / ppp, (y * ppp).round() / ppp),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        color,
+    );
 }
 
 fn txt_r(painter: &egui::Painter, x: f32, y: f32, text: impl ToString, font: FontId, color: Color32) {
-    painter.text(pos2(x, y), Align2::RIGHT_CENTER, text, font, color);
+    let ppp = painter.ctx().pixels_per_point().max(0.001);
+    painter.text(
+        pos2((x * ppp).round() / ppp, (y * ppp).round() / ppp),
+        Align2::RIGHT_CENTER,
+        text,
+        font,
+        color,
+    );
 }
 
 /// One single-line field. Its inner rect is centred on whole pixels, so the
@@ -2076,24 +2112,6 @@ pub fn truncate(ui: &Ui, text: &str, font: FontId, max_w: f32) -> String {
     }
     out.push('…');
     out
-}
-
-fn shadow(painter: &egui::Painter, rect: Rect, p: Palette, theme: crate::config::Theme) {
-    let base: u8 = match theme {
-        crate::config::Theme::Dark => 120,
-        crate::config::Theme::Light => 34,
-    };
-    for i in 0..6 {
-        let spread = 2.0 + i as f32 * 5.0;
-        let alpha = base.saturating_sub(i as u8 * 18) as f32 / 255.0;
-        let color = Color32::from_rgba_unmultiplied(0, 0, 0, (alpha * 255.0) as u8);
-        painter.rect_filled(
-            rect.expand(spread).translate(vec2(0.0, 8.0 + i as f32 * 4.0)),
-            corner(R_LG + spread),
-            color,
-        );
-    }
-    let _ = p;
 }
 
 // ---------------------------------------------------------------- icons ----

@@ -69,6 +69,7 @@ fn main() {
             let mut canvas = 1440.0f32;
             let mut height: Option<f32> = None;
             let mut stocks: Option<Vec<String>> = None;
+            let mut fake_gainers = false;
             let mut skip = false;
             let mut size = None;
             let mut scale = 2.0f32;
@@ -87,6 +88,7 @@ fn main() {
                     "--fit" => fit = true,
                     "--detail" => detail = true,
                     "--after" => after = true,
+                    "--fake-gainers" => fake_gainers = true,
                     other => path = Some(other.to_string()),
                 }
             }
@@ -128,6 +130,9 @@ fn main() {
                     "--after" => {
                         after = true;
                     }
+                    "--fake-gainers" => {
+                        fake_gainers = true;
+                    }
                     _ => {}
                 }
             }
@@ -141,7 +146,7 @@ fn main() {
                 std::process::exit(2);
             };
             std::process::exit(render_shot(
-                &path, panel, light, debug, fit, detail, after, alerts, width, canvas, height, stocks, scale,
+                &path, panel, light, debug, fit, detail, after, alerts, width, canvas, height, stocks, scale, fake_gainers,
             ));
         }
         "-h" | "--help" => usage(),
@@ -389,6 +394,7 @@ fn render_shot(
     height_override: Option<f32>,
     stocks: Option<Vec<String>>,
     scale: f32,
+    fake_gainers: bool,
 ) -> i32 {
     let mut cfg = Config::load();
     if light {
@@ -501,6 +507,24 @@ fn render_shot(
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if fake_gainers {
+        use tickerbar::model::Mover;
+        let mut movers = Vec::new();
+        for i in 0..10 {
+            movers.push(Mover {
+                symbol: format!("G{:02}", i + 1),
+                name: format!("Gainer {}", i + 1),
+                price: 100.0 + i as f64 * 3.25,
+                change: 1.0 + i as f64 * 0.25,
+                change_pct: 5.0 - i as f64 * 0.35,
+                candles: Vec::new(),
+            });
+        }
+        app.top_movers = movers;
+        app.top_crypto = app.top_movers.clone();
+        app.movers_updated = Some(chrono::Local::now());
+        app.movers_age = Some(std::time::Instant::now());
     }
     app.headless = true;
     // A Full strip may wrap when it is drawn, so ask for its rows first.
