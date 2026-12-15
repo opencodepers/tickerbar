@@ -75,6 +75,7 @@ pub fn redact(text: &str, key: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CwRow {
     pub symbol: String,
+    pub name: String,
     pub price: Option<f64>,
     pub change: Option<f64>,
     pub pct: Option<f64>,
@@ -245,8 +246,17 @@ pub fn parse_toplist(body: &str) -> Result<Vec<CwRow>, String> {
         if symbol.is_empty() {
             continue;
         }
+        let mut name = row
+            .get("name")
+            .or_else(|| row.get("short_name"))
+            .or_else(|| row.get("company"))
+            .or_else(|| row.get("company_name"))
+            .or_else(|| row.get("title"))
+            .map(scalar_text)
+            .unwrap_or_default();
         let mut found = CwRow {
             symbol,
+            name: name.clone(),
             price: None,
             change: None,
             pct: None,
@@ -254,6 +264,18 @@ pub fn parse_toplist(body: &str) -> Result<Vec<CwRow>, String> {
         if let Some(columns) = row.get("columns").and_then(Value::as_array) {
             for column in columns {
                 let key = column.get("key").map(scalar_text).unwrap_or_default().to_lowercase();
+                // A name column carries text, not a number.
+                if name.is_empty()
+                    && (key.contains("name") || key.contains("title") || key.contains("company"))
+                {
+                    if let Some(Value::String(s)) = column.get("value") {
+                        let text = s.trim();
+                        if !text.is_empty() {
+                            name = text.to_string();
+                            found.name = name.clone();
+                        }
+                    }
+                }
                 let Some(number) = column.get("value").and_then(number_from) else {
                     continue;
                 };
@@ -265,6 +287,9 @@ pub fn parse_toplist(body: &str) -> Result<Vec<CwRow>, String> {
                     found.price.get_or_insert(number);
                 }
             }
+        }
+        if found.name.is_empty() {
+            found.name = found.symbol.clone();
         }
         out.push(found);
     }
@@ -297,7 +322,11 @@ pub fn quote_from_row(row: &CwRow, now: i64) -> Result<Quote, String> {
     };
     Ok(Quote {
         symbol: symbol.clone(),
-        name: symbol,
+        name: if row.name.trim().is_empty() {
+            symbol.clone()
+        } else {
+            row.name.trim().to_string()
+        },
         exchange: String::new(),
         currency: String::new(),
         price,
@@ -312,4 +341,61 @@ pub fn quote_from_row(row: &CwRow, now: i64) -> Result<Quote, String> {
         after: None,
         candles: Vec::new(),
     })
+}
+
+/// Turn saved toplist rows into bar-2 gainers. The list already is the ranking.
+pub fn movers_from_rows(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    let now = chrono::Local::now().timestamp();
+    let mut items = Vec::new();
+    for row in rows {
+        if let Ok(quote) = quote_from_row(row, now) {
+            if quote.price <= 0.0 {
+                continue;
+            }
+            let change_pct = row.pct.unwrap_or(quote.change_pct());
+            if change_pct <= 0.0 {
+                continue;
+            }
+            items.push(crate::model::Mover {
+                symbol: quote.symbol.clone(),
+                name: if row.name.trim().is_empty() {
+                    quote.symbol.clone()
+                } else {
+                    row.name.trim().to_string()
+                },
+                price: quote.price,
+                change: quote.price - quote.previous_close,
+                change_pct,
+                candles: Vec::new(),
+            });
+        }
+    }
+    items.retain(|mover| mover.price > 0.0 && mover.change_pct > 0.0);
+    items.truncate(10);
+    items
+}
+
+/// Alias.
+pub fn gainers_from_rows(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
+}
+/// Alias.
+pub fn top_gainers_from_rows(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
+}
+/// Alias.
+pub fn movers_from_toplist(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
+}
+/// Alias.
+pub fn gainers_from_toplist(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
+}
+/// Alias.
+pub fn chartswatcher_gainers(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
+}
+/// Alias.
+pub fn stock_gainers_from_chartswatcher(rows: &[CwRow]) -> Vec<crate::model::Mover> {
+    movers_from_rows(rows)
 }

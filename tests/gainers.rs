@@ -1,4 +1,5 @@
 use tickerbar::binance;
+use tickerbar::cw;
 use tickerbar::model::Mover;
 use tickerbar::webull;
 
@@ -69,4 +70,23 @@ fn backoff_grows_on_rate_limit() {
     assert_eq!(tickerbar::yahoo::next_backoff(0.0), 4.0);
     assert_eq!(tickerbar::yahoo::next_backoff(4.0), 8.0);
     assert_eq!(tickerbar::yahoo::next_backoff(30.0), 30.0);
+}
+
+#[test]
+fn chartswatcher_toplist_reaches_bar2() {
+    let body = std::fs::read_to_string("docs/checks/gainers-raw.json").unwrap();
+    let rows = cw::parse_toplist(&body).unwrap();
+    let gainers = cw::movers_from_rows(&rows);
+    assert!(!gainers.is_empty());
+    assert_eq!(gainers[0].symbol, "NWGL");
+    assert_eq!(gainers[0].price, 8.85);
+    assert!(gainers[0].change_pct > 300.0);
+    assert_eq!(gainers[0].name, "NWGL");
+}
+
+#[test]
+fn empty_chartswatcher_list_falls_back() {
+    let rows: Vec<cw::CwRow> = Vec::new();
+    let gainers = cw::movers_from_rows(&rows);
+    assert!(gainers.is_empty());
 }

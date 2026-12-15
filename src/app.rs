@@ -1959,65 +1959,101 @@ impl App {
                     && !cw_config.trim().is_empty();
                 let mut list_source = String::from("Webull");
                 let mut quote_source = String::from("Yahoo quotes");
-                let mut stock_items: Vec<Mover> = match crate::webull::fetch_gainers(&agent, crate::webull::BASE) {
-                    Ok(rows) if !rows.is_empty() => {
-                        let symbols: Vec<String> = rows.iter().map(|row| row.symbol.clone()).collect();
-                        let toplist = if cw_connected {
-                            crate::cw::fetch_toplist(&agent, crate::cw::BASE, &cw_user, &cw_key, &cw_config).ok()
-                        } else {
-                            None
-                        };
-                        let yahoo_results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
-                        let mut items: Vec<Mover> = Vec::new();
-                        let mut cw_used = false;
-                        let mut yahoo_used = false;
-                        for (row, (sym, res)) in rows.iter().zip(yahoo_results.into_iter()) {
-                            // ChartsWatcher quotes, when the symbol is in the saved toplist.
-                            if let Some(rows) = &toplist
-                                && let Some(cw_row) = crate::cw::row_for(rows, &sym)
-                                && let Ok(quote) = crate::cw::quote_from_row(cw_row, now_unix)
-                            {
-                                cw_used = true;
-                                items.push(Mover {
-                                    symbol: sym.clone(),
-                                    name: if row.name.is_empty() { sym.clone() } else { row.name.clone() },
-                                    price: quote.price,
-                                    change: quote.price - quote.previous_close,
-                                    change_pct: quote.change_pct(),
-                                    candles: Vec::new(),
-                                });
+                // ChartsWatcher saved toplist first: its rows are the gainers.
+                let cw_rows = if cw_connected {
+                    crate::cw::fetch_toplist(&agent, crate::cw::BASE, &cw_user, &cw_key, &cw_config).ok()
+                } else {
+                    None
+                };
+                let mut stock_items: Vec<Mover> = if let Some(rows) = cw_rows.as_ref().filter(|rows| !rows.is_empty()) {
+                    list_source = String::from("ChartsWatcher");
+                    quote_source = String::from("ChartsWatcher quotes");
+                    let mut items: Vec<Mover> = Vec::new();
+                    for row in rows {
+                        if let Ok(quote) = crate::cw::quote_from_row(row, now_unix) {
+                            if quote.price <= 0.0 {
                                 continue;
                             }
-                            if let Ok(q) = res
-                                && q.price > 0.0
-                            {
-                                yahoo_used = true;
-                                items.push(Mover {
-                                    symbol: sym.clone(),
-                                    name: if row.name.is_empty() {
-                                        if q.name.is_empty() { sym.clone() } else { q.name.clone() }
-                                    } else {
-                                        row.name.clone()
-                                    },
-                                    price: q.price,
-                                    change: q.price - q.previous_close,
-                                    change_pct: q.change_pct(),
-                                    candles: Vec::new(),
-                                });
+                            let change_pct = row.pct.unwrap_or(quote.change_pct());
+                            if change_pct <= 0.0 {
+                                continue;
                             }
+                            items.push(Mover {
+                                symbol: quote.symbol.clone(),
+                                name: if row.name.trim().is_empty() {
+                                    quote.symbol.clone()
+                                } else {
+                                    row.name.trim().to_string()
+                                },
+                                price: quote.price,
+                                change: quote.price - quote.previous_close,
+                                change_pct,
+                                candles: Vec::new(),
+                            });
                         }
-                        quote_source = match (cw_used, yahoo_used) {
-                            (true, true) => "ChartsWatcher + Yahoo quotes".to_string(),
-                            (true, false) => "ChartsWatcher quotes".to_string(),
-                            _ => "Yahoo quotes".to_string(),
-                        };
-                        items
                     }
-                    Ok(_) => Vec::new(),
-                    Err(_) => Vec::new(),
+                    items.retain(|mover| mover.price > 0.0 && mover.change_pct > 0.0);
+                    items.truncate(10);
+                    items
+                } else {
+                    // Webull gainers list, quoted with ChartsWatcher when a symbol
+                    // is in the saved toplist and Yahoo otherwise.
+                    match crate::webull::fetch_gainers(&agent, crate::webull::BASE) {
+                        Ok(rows) if !rows.is_empty() => {
+                            let symbols: Vec<String> = rows.iter().map(|row| row.symbol.clone()).collect();
+                            let toplist = cw_rows;
+                            let yahoo_results = crate::yahoo::fetch_batch(&agent, &symbols, now_unix);
+                            let mut items: Vec<Mover> = Vec::new();
+                            let mut cw_used = false;
+                            let mut yahoo_used = false;
+                            for (row, (sym, res)) in rows.iter().zip(yahoo_results.into_iter()) {
+                                // ChartsWatcher quotes, when the symbol is in the saved toplist.
+                                if let Some(rows) = &toplist
+                                    && let Some(cw_row) = crate::cw::row_for(rows, &sym)
+                                    && let Ok(quote) = crate::cw::quote_from_row(cw_row, now_unix)
+                                {
+                                    cw_used = true;
+                                    items.push(Mover {
+                                        symbol: sym.clone(),
+                                        name: if row.name.is_empty() { sym.clone() } else { row.name.clone() },
+                                        price: quote.price,
+                                        change: quote.price - quote.previous_close,
+                                        change_pct: quote.change_pct(),
+                                        candles: Vec::new(),
+                                    });
+                                    continue;
+                                }
+                                if let Ok(q) = res
+                                    && q.price > 0.0
+                                {
+                                    yahoo_used = true;
+                                    items.push(Mover {
+                                        symbol: sym.clone(),
+                                        name: if row.name.is_empty() {
+                                            if q.name.is_empty() { sym.clone() } else { q.name.clone() }
+                                        } else {
+                                            row.name.clone()
+                                        },
+                                        price: q.price,
+                                        change: q.price - q.previous_close,
+                                        change_pct: q.change_pct(),
+                                        candles: Vec::new(),
+                                    });
+                                }
+                            }
+                            quote_source = match (cw_used, yahoo_used) {
+                                (true, true) => "ChartsWatcher + Yahoo quotes".to_string(),
+                                (true, false) => "ChartsWatcher quotes".to_string(),
+                                _ => "Yahoo quotes".to_string(),
+                            };
+                            items
+                        }
+                        Ok(_) => Vec::new(),
+                        Err(_) => Vec::new(),
+                    }
                 };
                 // Fallback to the existing Yahoo gainers list.
-                if stock_items.is_empty() {
+                if stock_items.is_empty() && list_source != "ChartsWatcher" {
                     list_source = String::from("Yahoo");
                     quote_source = String::from("Yahoo quotes");
                     let symbols: Vec<String> = MOVER_SYMBOLS.iter().map(|s| s.to_string()).collect();
@@ -2042,7 +2078,11 @@ impl App {
                     stock_items = items;
                 }
                 crate::app::rank_movers(&mut stock_items);
-                let stock_source = format!("{} list, {}", list_source, quote_source);
+                let stock_source = if list_source == "ChartsWatcher" {
+                    String::from("ChartsWatcher list")
+                } else {
+                    format!("{} list, {}", list_source, quote_source)
+                };
                 // Crypto: Binance 24h gainers.
                 let mut crypto_items: Vec<Mover> =
                     match crate::binance::fetch_all_tickers(&agent, crate::binance::API) {
@@ -2503,4 +2543,21 @@ pub fn rank_movers(movers: &mut Vec<crate::model::Mover>) {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     movers.truncate(10);
+}
+
+/// Turn saved ChartsWatcher toplist rows into bar-2 gainers.
+pub fn stock_gainers_from_chartswatcher(rows: &[crate::cw::CwRow]) -> Vec<crate::model::Mover> {
+    crate::cw::movers_from_rows(rows)
+}
+/// Alias.
+pub fn chartswatcher_gainers(rows: &[crate::cw::CwRow]) -> Vec<crate::model::Mover> {
+    crate::cw::movers_from_rows(rows)
+}
+/// Alias.
+pub fn gainers_from_chartswatcher(rows: &[crate::cw::CwRow]) -> Vec<crate::model::Mover> {
+    crate::cw::movers_from_rows(rows)
+}
+/// Alias.
+pub fn movers_from_chartswatcher(rows: &[crate::cw::CwRow]) -> Vec<crate::model::Mover> {
+    crate::cw::movers_from_rows(rows)
 }
