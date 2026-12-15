@@ -1,6 +1,6 @@
 [package]
 name = "tickerbar"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 description = "A thin always-on-top Windows bar with live stock prices"
 license = "MIT"
